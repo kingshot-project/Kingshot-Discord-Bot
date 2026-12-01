@@ -2,17 +2,33 @@
 Minister scheduling menu. UI for managing state minister appointments and rotations.
 """
 import asyncio
+import re
 import discord
 from discord.ext import commands
 import sqlite3
 import logging
 from contextlib import closing
 from .permission_handler import PermissionManager
-from .pimp_my_bot import theme, safe_edit_message, menu_timeout, confirm_timeout, check_interaction_user
+from .pimp_my_bot import (
+    theme, safe_edit_message, menu_timeout, confirm_timeout, check_interaction_user, count_text,
+)
 from .alliance_api_sync import syncs_names
 from .alliance_member_edit import apply_member_edit, log_avatar_url
 
 logger = logging.getLogger('bot')
+
+FILL_DAY_LABEL = "Fill day"
+
+
+def parse_governor_ids(text: str) -> list[str]:
+    """Split a fill paste on newlines, commas, and whitespace. Empty entries are dropped."""
+    if not text or not text.strip():
+        return []
+    return [part for part in re.split(r"[\s,]+", text.strip()) if part]
+
+
+def _is_whole_number(token: str) -> bool:
+    return token.isascii() and token.isdigit()
 
 
 async def update_names_guide() -> str:
@@ -113,8 +129,46 @@ class UpdateNamesModal(discord.ui.Modal):
         view = MinisterSettingsView(self.cog.bot, self.cog, is_global)
         await interaction.response.edit_message(embed=embed, view=view, content=None)
 
+class FillDayModal(discord.ui.Modal):
+    """Paste governor IDs, in order, for one minister day."""
+
+    def __init__(self, cog, activity_name):
+        super().__init__(title=FILL_DAY_LABEL)
+        self.cog = cog
+        self.activity_name = activity_name
+        self.ids_input = discord.ui.TextInput(
+            label="Governor IDs",
+            style=discord.TextStyle.paragraph,
+            placeholder="One ID per line, or separated by commas or spaces",
+            required=True,
+            max_length=4000,
+        )
+        self.add_item(self.ids_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.cog.fill_day(interaction, self.activity_name, self.ids_input.value)
+
+class FillDayConfirmView(discord.ui.View):
+    def __init__(self, cog, activity_name, fids, original_user_id):
+        super().__init__(timeout=confirm_timeout())
+        self.cog = cog
+        self.activity_name = activity_name
+        self.fids = list(fids)
+        self.original_user_id = original_user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await check_interaction_user(interaction, self.original_user_id)
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger, emoji=f"{theme.verifiedIcon}")
+    async def confirm_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.cog.write_day_fill(interaction, self.activity_name, self.fids)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, emoji=f"{theme.deniedIcon}")
+    async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.cog.show_filtered_user_select(interaction, self.activity_name)
+
 class FilteredUserSelectView(discord.ui.View):
-    def __init__(self, bot, cog, activity_name, users, booked_times, page=0):
+    def __init__(self, bot, cog, activity_name, users, booked_times, page=0, is_global_admin=False):
         super().__init__(timeout=menu_timeout())
         self.bot = bot
         self.cog = cog
@@ -122,6 +176,7 @@ class FilteredUserSelectView(discord.ui.View):
         self.users = users  # List of (fid, nickname, alliance_id) tuples
         self.booked_times = booked_times  # Dict of time: (fid, alliance) for this activity
         self.page = page
+        self.is_global_admin = is_global_admin
         self.filter_text = ""
         self.filtered_users = self.users.copy()
         self.max_page = (len(self.filtered_users) - 1) // 25 if self.filtered_users else 0
@@ -131,6 +186,10 @@ class FilteredUserSelectView(discord.ui.View):
         
         self.update_select_menu()
         self.update_navigation_buttons()
+        if not self.is_global_admin:
+            for child in self.children:
+                if getattr(child, "custom_id", None) == "fill_day":
+                    child.disabled = True
     
     def apply_filter(self):
         """Apply the filter to the users list"""
@@ -266,7 +325,17 @@ class FilteredUserSelectView(discord.ui.View):
     @discord.ui.button(label="List", style=discord.ButtonStyle.secondary, emoji=f"{theme.listIcon}", custom_id="list", row=1)
     async def list_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.cog.show_current_schedule_list(interaction, self.activity_name)
-    
+
+    @discord.ui.button(label=FILL_DAY_LABEL, style=discord.ButtonStyle.secondary, emoji=f"{theme.calendarIcon}", custom_id="fill_day", row=2)
+    async def fill_day_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self.cog.is_global_admin(interaction):
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} Only global administrators can fill a day.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_modal(FillDayModal(self.cog, self.activity_name))
+
     @discord.ui.button(label="Back", style=discord.ButtonStyle.primary, emoji=f"{theme.backIcon}", row=2)
     async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.cog.show_minister_channel_menu(interaction)
@@ -1006,7 +1075,9 @@ class MinisterMenu(commands.Cog):
         booked_times = {row[0]: (row[1], row[2]) for row in self.svs_cursor.fetchall()}
         
         # Create the view
-        view = FilteredUserSelectView(self.bot, self, activity_name, users, booked_times)
+        view = FilteredUserSelectView(
+            self.bot, self, activity_name, users, booked_times, is_global_admin=is_global_admin,
+        )
         
         # Initial embed
         await view.update_embed(interaction)
@@ -1062,13 +1133,17 @@ class MinisterMenu(commands.Cog):
         if not users:
             await interaction.response.send_message(f"{theme.deniedIcon} No users found in your allowed alliances.", ephemeral=True)
             return
-        
+
+        _, is_global_admin, _ = await self.get_admin_permissions(interaction.user.id, guild_id)
+
         # Get current bookings for this activity
         self.svs_cursor.execute("SELECT time, fid, alliance FROM appointments WHERE appointment_type=?", (activity_name,))
         booked_times = {row[0]: (row[1], row[2]) for row in self.svs_cursor.fetchall()}
         
         # Create the view
-        view = FilteredUserSelectView(self.bot, self, activity_name, users, booked_times)
+        view = FilteredUserSelectView(
+            self.bot, self, activity_name, users, booked_times, is_global_admin=is_global_admin,
+        )
         
         # Get current stats
         total_booked = len({fid for time, (fid, alliance) in booked_times.items() if fid})
@@ -1317,6 +1392,274 @@ class MinisterMenu(commands.Cog):
                 await interaction.followup.send(error_msg, ephemeral=True)
             except Exception:
                 print(f"Failed to show error message for booking: {e}")
+
+    async def is_global_admin(self, interaction: discord.Interaction) -> bool:
+        guild = getattr(interaction, "guild", None)
+        guild_id = guild.id if guild else None
+        _, is_global, _ = await self.get_admin_permissions(interaction.user.id, guild_id)
+        return is_global
+
+    def _slot_mode(self) -> int:
+        self.svs_cursor.execute("SELECT context_id FROM reference WHERE context=?", ("slot_mode",))
+        row = self.svs_cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    def _alliance_name(self, alliance_id) -> str:
+        self.alliance_cursor.execute("SELECT name FROM alliance_list WHERE alliance_id=?", (alliance_id,))
+        row = self.alliance_cursor.fetchone()
+        return row[0] if row else "Unknown"
+
+    def _nickname(self, fid) -> str:
+        self.users_cursor.execute("SELECT nickname FROM users WHERE fid=?", (fid,))
+        row = self.users_cursor.fetchone()
+        return row[0] if row else str(fid)
+
+    def _fill_problems(self, tokens: list[str], slot_count: int):
+        """Check every entry. Return (fids, problems). problems are (token, reason)."""
+        problems = []
+        fids = []
+        seen = set()
+        for index, token in enumerate(tokens):
+            if not _is_whole_number(token):
+                problems.append((token, "not a whole number"))
+                continue
+            fid = int(token)
+            if fid in seen:
+                problems.append((token, "repeated"))
+                continue
+            seen.add(fid)
+            if index >= slot_count:
+                problems.append((token, "past the last slot"))
+                continue
+            self.users_cursor.execute("SELECT 1 FROM users WHERE fid=?", (fid,))
+            if self.users_cursor.fetchone() is None:
+                problems.append((token, "not registered"))
+                continue
+            fids.append(fid)
+        return fids, problems
+
+    async def _deny_fill(self, interaction: discord.Interaction):
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} Only global administrators can fill a day.",
+                ephemeral=True,
+            )
+
+    async def _fill_status(self, interaction: discord.Interaction, activity_name: str, message: str, is_error: bool):
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        await self.show_filtered_user_select_with_message(interaction, activity_name, message, is_error=is_error)
+
+    async def fill_day(self, interaction: discord.Interaction, activity_name: str, paste: str):
+        """Validate a governor-ID paste, confirm when the day is occupied, then fill it."""
+        if not await self.is_global_admin(interaction):
+            await self._deny_fill(interaction)
+            return
+
+        schedule = self.bot.get_cog("MinisterSchedule")
+        if schedule is None:
+            await self._fill_status(interaction, activity_name, "Minister Schedule module not found.", True)
+            return
+
+        tokens = parse_governor_ids(paste)
+        if not tokens:
+            await self._fill_status(
+                interaction, activity_name,
+                "The paste has no governor IDs. The day was left as it is.",
+                True,
+            )
+            return
+
+        slots = schedule.get_time_slots(self._slot_mode())
+        fids, problems = self._fill_problems(tokens, len(slots))
+        if problems:
+            named = ", ".join(f"`{token}` ({reason})" for token, reason in problems)
+            await self._fill_status(
+                interaction, activity_name,
+                f"Could not fill the day. Nothing was changed: {named}",
+                True,
+            )
+            return
+
+        self.svs_cursor.execute(
+            "SELECT fid FROM appointments WHERE appointment_type=?",
+            (activity_name,),
+        )
+        existing = [row[0] for row in self.svs_cursor.fetchall()]
+        if existing:
+            new_ids = set(fids)
+            remove_count = sum(1 for fid in existing if fid not in new_ids)
+            embed = discord.Embed(
+                title=f"{theme.warnIcon} Fill {activity_name}",
+                description=(
+                    f"This will remove {count_text(remove_count, 'appointment')} from {activity_name}."
+                ),
+                color=theme.emColor2,
+            )
+            view = FillDayConfirmView(self, activity_name, fids, interaction.user.id)
+            await safe_edit_message(interaction, embed=embed, view=view)
+            return
+
+        await self.write_day_fill(interaction, activity_name, fids)
+
+    async def write_day_fill(self, interaction: discord.Interaction, activity_name: str, fids):
+        """Replace one day in a single transaction. The list is already validated."""
+        if not await self.is_global_admin(interaction):
+            await self._deny_fill(interaction)
+            return
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+
+        schedule = self.bot.get_cog("MinisterSchedule")
+        if schedule is None:
+            await self._fill_status(interaction, activity_name, "Minister Schedule module not found.", True)
+            return
+
+        slots = schedule.get_time_slots(self._slot_mode())
+        if not fids:
+            await self._fill_status(
+                interaction, activity_name,
+                "The paste has no governor IDs. The day was left as it is.",
+                True,
+            )
+            return
+        if len(fids) > len(slots):
+            extra = ", ".join(f"`{fid}` (past the last slot)" for fid in fids[len(slots):])
+            await self._fill_status(
+                interaction, activity_name,
+                f"Could not fill the day. Nothing was changed: {extra}",
+                True,
+            )
+            return
+
+        planned = []
+        for fid, slot in zip(fids, slots):
+            self.users_cursor.execute("SELECT alliance, nickname FROM users WHERE fid=?", (fid,))
+            user_data = self.users_cursor.fetchone()
+            if not user_data:
+                await self._fill_status(
+                    interaction, activity_name,
+                    f"`{fid}` is not registered. The day was left as it is.",
+                    True,
+                )
+                return
+            alliance_id, nickname = user_data
+            planned.append({
+                "fid": fid,
+                "time": slot,
+                "alliance_id": alliance_id,
+                "nickname": nickname,
+                "alliance_name": self._alliance_name(alliance_id),
+            })
+
+        self.svs_cursor.execute(
+            "SELECT fid, time, alliance FROM appointments WHERE appointment_type=?",
+            (activity_name,),
+        )
+        old_rows = self.svs_cursor.fetchall()
+
+        try:
+            # Delete and insert commit together. A leftover DELETE is flushed by the next commit.
+            self.svs_cursor.execute("DELETE FROM appointments WHERE appointment_type=?", (activity_name,))
+            self.svs_cursor.executemany(
+                "INSERT INTO appointments (fid, appointment_type, time, alliance) VALUES (?, ?, ?, ?)",
+                [(item["fid"], activity_name, item["time"], item["alliance_id"]) for item in planned],
+            )
+            self.svs_conn.commit()
+        except Exception:
+            try:
+                self.svs_conn.rollback()
+            except Exception:
+                logger.exception("Minister fill rollback failed for %s", activity_name)
+            logger.exception("Minister fill failed for %s", activity_name)
+            await self._fill_status(
+                interaction, activity_name,
+                "Could not fill the day. Nothing was changed.",
+                True,
+            )
+            return
+
+        try:
+            await self._log_fill(schedule, interaction, activity_name, old_rows, planned)
+        except Exception:
+            logger.exception("Minister fill log failed for %s", activity_name)
+        await self.update_channel_message(activity_name)
+        await self._fill_status(
+            interaction, activity_name,
+            f"Filled {activity_name} with {count_text(len(planned), 'governor ID')}.",
+            False,
+        )
+
+    async def _log_fill(self, schedule, interaction, activity_name: str, old_rows, planned):
+        old = {fid: (time, alliance) for fid, time, alliance in old_rows}
+        new = {item["fid"]: item for item in planned}
+        removed = [fid for fid in old if fid not in new]
+        added = [fid for fid in new if fid not in old]
+        moved = [fid for fid in new if fid in old and old[fid][0] != new[fid]["time"]]
+
+        for fid in removed:
+            old_time, alliance_id = old[fid]
+            await schedule.log_change(
+                action_type="remove",
+                user=interaction.user,
+                appointment_type=activity_name,
+                fid=int(fid),
+                nickname=self._nickname(fid),
+                old_time=old_time,
+                new_time=None,
+                alliance_name=self._alliance_name(alliance_id),
+            )
+        for fid in moved:
+            item = new[fid]
+            await schedule.log_change(
+                action_type="reschedule",
+                user=interaction.user,
+                appointment_type=activity_name,
+                fid=int(fid),
+                nickname=item["nickname"],
+                old_time=old[fid][0],
+                new_time=item["time"],
+                alliance_name=item["alliance_name"],
+            )
+        for fid in added:
+            item = new[fid]
+            await schedule.log_change(
+                action_type="add",
+                user=interaction.user,
+                appointment_type=activity_name,
+                fid=int(fid),
+                nickname=item["nickname"],
+                old_time=None,
+                new_time=item["time"],
+                alliance_name=item["alliance_name"],
+            )
+
+        lines = [
+            f"`{item['time']}` {item['nickname']} ({item['fid']}) — {item['alliance_name']}"
+            for item in planned
+        ]
+        description = (
+            f"Filled {activity_name} with {count_text(len(planned), 'governor ID')}. "
+            f"Removed {count_text(len(removed), 'appointment')}."
+        )
+        if lines:
+            description += "\n\n" + "\n".join(lines)
+        if len(description) > 4096:
+            description = description[:4093] + "..."
+        embed = discord.Embed(
+            title=f"Filled {activity_name}",
+            description=description,
+            color=theme.emColor3,
+        )
+        author = {"name": f"Filled by {interaction.user.display_name}"}
+        avatar = getattr(interaction.user, "avatar", None)
+        if avatar is not None:
+            author["icon_url"] = avatar.url
+        embed.set_author(**author)
+        try:
+            await schedule.send_embed_to_channel(embed)
+        except Exception:
+            logger.exception("Minister fill summary failed for %s", activity_name)
 
     async def update_channel_message(self, activity_name: str):
         """Update the channel message with current available slots"""

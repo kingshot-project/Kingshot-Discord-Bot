@@ -24,8 +24,46 @@ from .alliance_member_edit import (
     edit_result_embed, enqueue_catchups, is_placeholder_name, parse_power,
 )
 from . import alliance_power_changes
+from . import discord_link
 
 logger = logging.getLogger('alliance')
+
+_RELOAD_COLUMNS = (
+    "fid", "nickname", "furnace_lv", "kid", "power", "power_updated_at",
+    "combat_power", "combat_power_updated_at", "discord_id",
+)
+
+
+def _may_edit_members(user_id: int, guild_id, alliance_id) -> bool:
+    """Same alliance-admin gate that opens Manage Members and Edit."""
+    from .bot_main_menu import _can_manage_alliance
+    return _can_manage_alliance(user_id, guild_id, alliance_id)
+
+
+def _link_reply(result: str) -> str:
+    if result == discord_link.ALREADY:
+        return f"{theme.verifiedIcon} This governor is already linked to that Discord user."
+    if result == discord_link.LINKED:
+        return f"{theme.verifiedIcon} Linked this governor to that Discord user."
+    if result == discord_link.MOVED:
+        return f"{theme.verifiedIcon} This governor is now linked to that Discord user."
+    if result == discord_link.CLEARED:
+        return f"{theme.verifiedIcon} Cleared the Discord user on this governor."
+    if result == discord_link.CONFLICT:
+        return f"{theme.deniedIcon} This governor is already linked to another Discord user."
+    return f"{theme.deniedIcon} That member is no longer on the roster."
+
+
+def _member_record(row) -> dict:
+    discord_id = row[4] if len(row) > 4 else None
+    return {
+        'fid': row[0],
+        'nickname': row[1] or '',
+        'furnace_lv': row[2] or 0,
+        'kid': row[3],
+        'discord_id': discord_id,
+    }
+
 
 _ID_HEADERS = {"id", "fid", "player id", "player_id"}
 _NAME_HEADERS = {"name", "nickname", "player name", "player_name"}
@@ -275,14 +313,23 @@ class MemberFilterModal(discord.ui.Modal):
             required=False,
             max_length=10,
         )
+        self.discord_input = discord.ui.TextInput(
+            label="Discord user ID",
+            default=parent_view.filter_discord,
+            placeholder="The numeric Discord user ID",
+            required=False,
+            max_length=20,
+        )
         self.add_item(self.name_input)
         self.add_item(self.id_input)
         self.add_item(self.state_input)
+        self.add_item(self.discord_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         self.parent_view.filter_name = self.name_input.value.strip()
         self.parent_view.filter_id = self.id_input.value.strip()
         self.parent_view.filter_state = self.state_input.value.strip()
+        self.parent_view.filter_discord = self.discord_input.value.strip()
         self.parent_view.current_page = 0
         self.parent_view._build_components()
         await interaction.response.edit_message(
@@ -307,10 +354,7 @@ class MemberListView(discord.ui.View):
 
     def __init__(self, members, alliance_id, alliance_name, cog, author_id):
         super().__init__(timeout=menu_timeout())
-        self.all_members = [
-            {'fid': fid, 'nickname': nick or '', 'furnace_lv': fl or 0, 'kid': kid}
-            for fid, nick, fl, kid in members
-        ]
+        self.all_members = [_member_record(row) for row in members]
         self.alliance_id = alliance_id
         self.alliance_name = alliance_name
         self.cog = cog
@@ -321,6 +365,7 @@ class MemberListView(discord.ui.View):
         self.filter_name = ""
         self.filter_id = ""
         self.filter_state = ""
+        self.filter_discord = ""
         self.filter_unnamed = False
         self._reload_members()
         self._build_components()
@@ -336,7 +381,7 @@ class MemberListView(discord.ui.View):
 
     def _has_filter(self) -> bool:
         return bool(self.filter_name or self.filter_id or self.filter_state
-                    or self.filter_unnamed)
+                    or self.filter_discord or self.filter_unnamed)
 
     def _unnamed(self):
         return [m for m in self.all_members if is_placeholder_name(m['nickname'], m['fid'])]
@@ -354,6 +399,14 @@ class MemberListView(discord.ui.View):
                 out = [m for m in out if m['kid'] == target]
             except ValueError:
                 pass
+        if self.filter_discord:
+            try:
+                target = int(self.filter_discord)
+            except ValueError:
+                out = []
+            else:
+                out = [m for m in out
+                       if m.get('discord_id') is not None and int(m['discord_id']) == target]
         if self.filter_unnamed:
             out = [m for m in out if is_placeholder_name(m['nickname'], m['fid'])]
         return out
@@ -465,6 +518,8 @@ class MemberListView(discord.ui.View):
                 parts.append(f"id~`{self.filter_id}`")
             if self.filter_state:
                 parts.append(f"state=`{self.filter_state}`")
+            if self.filter_discord:
+                parts.append(f"discord=`{self.filter_discord}`")
             if self.filter_unnamed:
                 parts.append("unnamed only")
             header.append(
@@ -490,6 +545,8 @@ class MemberListView(discord.ui.View):
                     pwr.append(f"`CPWR {int(m['combat_power']):,}`")
                 if pwr:
                     row_lines.append("     " + " · ".join(pwr))
+                if m.get('discord_id'):
+                    row_lines.append(f"     {theme.linkIcon} <@{int(m['discord_id'])}>")
                 rows.append("\n".join(row_lines))
             body = "\n".join(rows)
 
@@ -528,7 +585,7 @@ class MemberListView(discord.ui.View):
         await interaction.response.send_modal(MemberFilterModal(self))
 
     async def _on_clear(self, interaction: discord.Interaction):
-        self.filter_name = self.filter_id = self.filter_state = ""
+        self.filter_name = self.filter_id = self.filter_state = self.filter_discord = ""
         self.filter_unnamed = False
         self.current_page = 0
         await self._rerender(interaction)
@@ -541,24 +598,34 @@ class MemberListView(discord.ui.View):
     def _reload_members(self):
         """Re-read names/levels/kingdom/power so the list shows what is saved."""
         for m in self.all_members:
+            m.setdefault('discord_id', None)
             for key in ('power', 'power_updated_at', 'combat_power', 'combat_power_updated_at'):
                 m.setdefault(key, None)
         try:
-            with closing(sqlite3.connect('db/users.sqlite', timeout=30.0)) as db:
+            with discord_link.users_db() as db:
+                present = {row[1] for row in db.execute("PRAGMA table_info(users)")}
+                columns = [name for name in _RELOAD_COLUMNS if name in present]
+                if "fid" not in columns:
+                    return
                 rows = db.execute(
-                    "SELECT fid, nickname, furnace_lv, kid, power, power_updated_at, "
-                    "combat_power, combat_power_updated_at FROM users WHERE alliance = ?",
+                    f"SELECT {', '.join(columns)} FROM users WHERE alliance = ?",
                     (str(self.alliance_id),)).fetchall()
         except sqlite3.Error as e:
             logger.warning(f"Member list: could not load members: {e}")
             return
-        fresh = {row[0]: row for row in rows}
+        fresh = {row[0]: dict(zip(columns, row)) for row in rows}
         for m in self.all_members:
             row = fresh.get(m['fid'])
-            if row:
-                (_, nick, level, m['kid'], m['power'], m['power_updated_at'],
-                 m['combat_power'], m['combat_power_updated_at']) = row
-                m['nickname'], m['furnace_lv'] = nick or '', level or 0
+            if not row:
+                continue
+            if "nickname" in row:
+                m['nickname'] = row['nickname'] or ''
+            if "furnace_lv" in row:
+                m['furnace_lv'] = row['furnace_lv'] or 0
+            for key in ('kid', 'power', 'power_updated_at', 'combat_power',
+                        'combat_power_updated_at', 'discord_id'):
+                if key in row:
+                    m[key] = row[key]
 
     async def refresh_after_edit(self, interaction: discord.Interaction, note,
                                  already_responded: bool = False):
@@ -630,6 +697,118 @@ class MemberListView(discord.ui.View):
         await interaction.response.send_message(
             embed=column_embed, view=column_view, ephemeral=True
         )
+
+
+class MemberDiscordLinkView(discord.ui.View):
+    """Follow-up for one governor. The member list already uses every row."""
+
+    def __init__(self, parent: "ManageMembersView", member: dict):
+        super().__init__(timeout=menu_timeout())
+        self.parent = parent
+        self.fid = member['fid']
+        self.discord_id = member.get('discord_id')
+        picker_kwargs = {}
+        if self.discord_id:
+            picker_kwargs["default_values"] = [discord.Object(id=int(self.discord_id))]
+        picker = discord.ui.UserSelect(
+            placeholder="Pick a Discord user…",
+            min_values=1,
+            max_values=1,
+            row=0,
+            **picker_kwargs,
+        )
+        picker.callback = self._on_pick
+        self.add_item(picker)
+        clear_btn = discord.ui.Button(
+            label="Clear",
+            emoji=theme.minusIcon,
+            style=discord.ButtonStyle.danger,
+            row=1,
+            disabled=not self.discord_id,
+        )
+        clear_btn.callback = self._on_clear
+        self.add_item(clear_btn)
+
+    def build_embed(self) -> discord.Embed:
+        linked = f"<@{int(self.discord_id)}>" if self.discord_id else "not linked"
+        return discord.Embed(
+            title=f"{theme.linkIcon} Discord link",
+            description=(
+                f"**Governor ID:** `{self.fid}`\n"
+                f"**Discord:** {linked}\n\n"
+                "Pick a Discord user to link this governor, or clear the link."
+            ),
+            color=theme.emColor1,
+        )
+
+    async def _allowed(self, interaction: discord.Interaction) -> bool:
+        guild_id = getattr(interaction, "guild_id", None)
+        if (interaction.user.id == self.parent.author_id
+                and self.parent.CAN_EDIT
+                and _may_edit_members(interaction.user.id, guild_id, self.parent.alliance_id)):
+            return True
+        await interaction.response.send_message(
+            f"{theme.deniedIcon} You don't have permission to edit members.",
+            ephemeral=True,
+        )
+        return False
+
+    def _remember(self, discord_id):
+        for member in self.parent.all_members:
+            if member['fid'] == self.fid:
+                member['discord_id'] = discord_id
+                return
+
+    async def _finish(self, interaction: discord.Interaction, result: str, discord_id=None):
+        if result in (discord_link.LINKED, discord_link.MOVED, discord_link.CLEARED):
+            self._remember(None if result == discord_link.CLEARED else discord_id)
+            self.parent._reload_members()
+            self.parent._build_components()
+            if self.parent.message is not None:
+                try:
+                    await self.parent.message.edit(
+                        embed=self.parent.build_embed(), view=self.parent,
+                    )
+                except discord.HTTPException:
+                    pass
+            member = next(
+                (m for m in self.parent.all_members if m['fid'] == self.fid),
+                {'fid': self.fid, 'discord_id': discord_id},
+            )
+            fresh = MemberDiscordLinkView(self.parent, member)
+            embed = fresh.build_embed()
+            embed.description = f"{_link_reply(result)}\n\n{embed.description}"
+            await interaction.response.edit_message(embed=embed, view=fresh)
+            return
+        await interaction.response.send_message(_link_reply(result), ephemeral=True)
+
+    async def _on_pick(self, interaction: discord.Interaction):
+        if not await self._allowed(interaction):
+            return
+        picker = next(c for c in self.children if isinstance(c, discord.ui.UserSelect))
+        chosen = picker.values
+        if not chosen:
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} Pick a Discord user.", ephemeral=True,
+            )
+            return
+        discord_id = int(chosen[0].id)
+        guild = getattr(interaction, "guild", None)
+        server_id = getattr(guild, "id", None)
+        if server_id is None:
+            server_id = getattr(interaction, "guild_id", None)
+        with discord_link.users_db() as conn, discord_link.signup_db() as svs:
+            result = discord_link.set_discord_user(
+                conn, self.fid, discord_id, server_id, replace=True, svs_conn=svs,
+            )
+        await self._finish(interaction, result, discord_id)
+
+    async def _on_clear(self, interaction: discord.Interaction):
+        if not await self._allowed(interaction):
+            return
+        with discord_link.users_db() as conn, discord_link.signup_db() as svs:
+            result = discord_link.clear_discord_user(conn, self.fid, svs_conn=svs)
+        await self._finish(interaction, result)
 
 
 class ManageMembersView(MemberListView):
@@ -809,6 +988,18 @@ class ManageMembersView(MemberListView):
         edit_btn.callback = self._on_edit_selected
         self.add_item(edit_btn)
 
+        if self.CAN_EDIT:
+            discord_btn = discord.ui.Button(
+                label="Discord",
+                emoji=theme.linkIcon,
+                style=discord.ButtonStyle.primary,
+                custom_id="member_discord",
+                disabled=len(self.pending_selections) != 1,
+                row=3,
+            )
+            discord_btn.callback = self._on_discord_link
+            self.add_item(discord_btn)
+
         bulk_btn = discord.ui.Button(
             label="Bulk Edit", emoji=theme.editListIcon,
             style=discord.ButtonStyle.primary, row=3,
@@ -849,6 +1040,34 @@ class ManageMembersView(MemberListView):
         for value in select.values:
             self.pending_selections.add(int(value))
         await self._rerender(interaction)
+
+    async def _on_discord_link(self, interaction: discord.Interaction):
+        guild_id = getattr(interaction, "guild_id", None)
+        if (interaction.user.id != self.author_id or not self.CAN_EDIT
+                or not _may_edit_members(interaction.user.id, guild_id, self.alliance_id)):
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} You don't have permission to edit members.",
+                ephemeral=True,
+            )
+            return
+        if len(self.pending_selections) != 1:
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} Select one member to link a Discord user.",
+                ephemeral=True,
+            )
+            return
+        fid = next(iter(self.pending_selections))
+        member = next((m for m in self.all_members if m['fid'] == fid), None)
+        if member is None:
+            await interaction.response.send_message(
+                f"{theme.deniedIcon} That member is no longer in this alliance.",
+                ephemeral=True,
+            )
+            return
+        view = MemberDiscordLinkView(self, member)
+        await interaction.response.send_message(
+            embed=view.build_embed(), view=view, ephemeral=True,
+        )
 
     async def _on_add_members(self, interaction: discord.Interaction):
         await interaction.response.send_modal(AddMemberModal(self.alliance_id))
@@ -1315,12 +1534,13 @@ class AllianceMemberOperations(commands.Cog):
         alliance_name = row[0]
 
         with sqlite3.connect('db/users.sqlite') as users_db:
-            cursor = users_db.cursor()
-            cursor.execute(
-                "SELECT fid, nickname, furnace_lv, kid FROM users WHERE alliance = ?",
+            present = {row[1] for row in users_db.execute("PRAGMA table_info(users)")}
+            columns = [name for name in ("fid", "nickname", "furnace_lv", "kid", "discord_id")
+                       if name in present]
+            members = users_db.execute(
+                f"SELECT {', '.join(columns)} FROM users WHERE alliance = ?",
                 (alliance_id,),
-            )
-            members = cursor.fetchall()
+            ).fetchall()
 
         # Alliances accessible to this admin — used for Transfer Selected target picker
         accessible, _ = PermissionManager.get_admin_alliances(

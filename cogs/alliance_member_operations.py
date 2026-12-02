@@ -21,7 +21,8 @@ from .alliance import resolve_alliance_kid, kingdom_lock_reason, KINGDOM_CHECK_U
 from .alliance_api_sync import api_available_async, look_up_new_member, store_new_member
 from .alliance_member_edit import (
     BulkMemberEditModal, MemberEditModal, apply_edit_lines, build_prefill,
-    edit_result_embed, enqueue_catchups, is_placeholder_name, parse_power,
+    edit_result_embed, enqueue_catchups, is_placeholder_name, parse_edit_line,
+    parse_power,
 )
 from . import alliance_power_changes
 
@@ -34,6 +35,10 @@ _STATE_HEADERS = {"state", "kid", "kingdom", "home state"}
 _POWER_HEADERS = {"power"}
 _NO_PROFILE = ("", "", "", "", "")
 _COMBAT_POWER_HEADERS = {"combat power", "combat_power", "cp"}
+_DISCORD_HEADERS = {"discord user id", "discord id", "discord_id"}
+_USER_LINK_COLUMNS = ("discord_id", "discord_server_id", "discord_id_updated_at")
+# Same bounds as minister_leaders.parse_discord_id.
+_DISCORD_ID_LENGTHS = range(17, 21)
 
 
 def _power_cell(value: str) -> str:
@@ -156,6 +161,220 @@ def _extract_ids_from_csv(text: str) -> list[str]:
             seen.add(v)
             out.append(v)
     return out
+
+
+def _csv_rows(text: str):
+    return list(csv.reader(io.StringIO((text or "").strip())))
+
+
+def _header_index(header, names):
+    return next((i for i, cell in enumerate(header) if cell in names), None)
+
+
+def _csv_cell(row, index) -> str:
+    if index is None or len(row) <= index:
+        return ""
+    return row[index].strip()
+
+
+def _discord_user_id(cell: str):
+    """A Discord user ID, or None when the cell is not one."""
+    text = (cell or "").strip()
+    if text.isascii() and text.isdigit() and len(text) in _DISCORD_ID_LENGTHS:
+        return int(text)
+    return None
+
+
+def _discord_cells(text: str) -> list[tuple[str, str]]:
+    """(player id, raw Discord cell) in file order.
+
+    The player is the ID or FID column, one player per row. Blank cells are
+    included so the caller can leave the current link. A file without this
+    column returns nothing.
+    """
+    rows = _csv_rows(text)
+    if len(rows) < 2:
+        return []
+    header = [cell.strip().lower() for cell in rows[0]]
+    id_col = _header_index(header, _ID_HEADERS)
+    discord_col = _header_index(header, _DISCORD_HEADERS)
+    if id_col is None or discord_col is None:
+        return []
+    found = []
+    for row in rows[1:]:
+        fid = _csv_cell(row, id_col)
+        if not fid.isdigit():
+            continue
+        found.append((fid, _csv_cell(row, discord_col)))
+    return found
+
+
+def _discord_id_error(fid: str, cell: str) -> str:
+    """Same sentence shape as a bad power cell on an edit line."""
+    return f"`{fid}` - `{cell[:30]}` isn't a Discord user ID (try `123456789012345678`)"
+
+
+def _signup_db_path() -> str:
+    return os.path.join("db", "svs.sqlite")
+
+
+def _signup_link(fid: int) -> tuple[bool, int | None]:
+    """(row exists, discord id) on minister_players. (False, None) without that database."""
+    path = _signup_db_path()
+    if not os.path.isfile(path):
+        return False, None
+    from .minister_signup import get_player
+    with sqlite3.connect(path, timeout=30.0) as conn:
+        player = get_player(conn, int(fid))
+    if not player:
+        return False, None
+    linked = player.get("discord_id")
+    return True, int(linked) if linked else None
+
+
+def _move_signup_link(fid: int, discord_id: int) -> None:
+    """Point this governor's existing signup row at the Discord user.
+
+    A governor with no signup row is left without one. move_link keeps the
+    Discord user on one signup row.
+    """
+    path = _signup_db_path()
+    if not os.path.isfile(path):
+        return
+    from .minister_signup import get_player
+    from .minister_slots import move_link
+    conn = sqlite3.connect(path, timeout=30.0)
+    try:
+        if get_player(conn, int(fid)) is None:
+            return
+        move_link(conn, int(fid), int(discord_id))
+    finally:
+        conn.close()
+
+
+def _write_user_discord(conn, fid: int, discord_id: int, server_id) -> bool:
+    present = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    columns = [name for name in _USER_LINK_COLUMNS if name in present]
+    if "discord_id" not in columns:
+        return False
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    values = {
+        "discord_id": int(discord_id),
+        "discord_server_id": server_id,
+        "discord_id_updated_at": now,
+    }
+    assignments = ", ".join(f"{name} = ?" for name in columns)
+    conn.execute(
+        f"UPDATE users SET {assignments} WHERE fid = ?",
+        [values[name] for name in columns] + [int(fid)],
+    )
+    return True
+
+
+def _link_member_discord(fid, discord_id, server_id) -> str | None:
+    """Link this governor to a Discord user.
+
+    Writes ``users.discord_id`` for this governor only. When a signup row
+    already exists, ``move_link`` stores the same Discord user there. That
+    row holds the user for one governor. Other governors keep
+    ``users.discord_id``, which is read when the signup row has none.
+    Returns already, linked, moved, missing, or None when the write did not happen.
+    """
+    fid = int(fid)
+    wanted = int(discord_id)
+    try:
+        has_signup, signup_id = _signup_link(fid)
+        with sqlite3.connect("db/users.sqlite", timeout=30.0) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+            if "discord_id" not in columns:
+                found = conn.execute("SELECT 1 FROM users WHERE fid = ?", (fid,)).fetchone()
+                return "missing" if found is None else None
+            row = conn.execute("SELECT discord_id FROM users WHERE fid = ?", (fid,)).fetchone()
+            if row is None:
+                return "missing"
+            current = row[0]
+            stored = signup_id if signup_id else (int(current) if current else None)
+            if stored == wanted:
+                return "already"
+            if not _write_user_discord(conn, fid, wanted, server_id):
+                return None
+            outcome = "moved" if stored is not None else "linked"
+    except sqlite3.Error as e:
+        logger.error(f"Member import: could not link {fid} to Discord user {wanted}: {e}")
+        return None
+    if outcome in ("linked", "moved") and has_signup:
+        try:
+            _move_signup_link(fid, wanted)
+        except sqlite3.Error as e:
+            logger.error(f"Member import: could not move the signup link for {fid}: {e}")
+    return outcome
+
+
+def _apply_member_csv(text, alliance_id, server_id, known):
+    """Update existing members from a member CSV.
+
+    One row is updated, unchanged, or one error. A Discord user ID counts
+    as an update when it is set or moved, and as unchanged when the cell is
+    blank or already that member's user. A cell that is not a Discord user
+    ID rejects the row, so nothing else on it is saved. Players not on the
+    roster yet are returned for the add path. A bad Discord user ID is not
+    added.
+
+    Returns updated, skipped, errors, state fids, pending Discord ids, and
+    fids that must not be added.
+    """
+    profiles = _extract_profiles_from_csv(text)
+    discord_by_fid = dict(_discord_cells(text))
+    updated, skipped = 0, 0
+    errors, state_fids = [], []
+    pending, blocked = {}, set()
+
+    for fid in _extract_ids_from_csv(text):
+        has_discord = fid in discord_by_fid
+        cell = (discord_by_fid.get(fid) or "").strip() if has_discord else ""
+        discord_id = _discord_user_id(cell) if cell else None
+        profile = profiles.get(fid)
+        line = f"{fid}, {', '.join(profile)}" if profile else ""
+
+        # A bad earlier column wins, the same way an edit line stops at its first bad cell.
+        if fid in known and line:
+            parsed = parse_edit_line(line)
+            if isinstance(parsed, str):
+                errors.append(parsed)
+                continue
+        if has_discord and cell and discord_id is None:
+            errors.append(_discord_id_error(fid, cell))
+            blocked.add(fid)
+            continue
+        if fid not in known:
+            if discord_id is not None:
+                pending[fid] = discord_id
+            continue
+
+        edit_changed = False
+        if line:
+            row_updated, _, row_errors, row_states = apply_edit_lines(line, alliance_id)
+            if row_errors:
+                errors.extend(row_errors)
+                continue
+            edit_changed = bool(row_updated)
+            state_fids.extend(row_states)
+
+        discord_changed = False
+        if discord_id is not None:
+            result = _link_member_discord(fid, discord_id, server_id)
+            if result in ("linked", "moved"):
+                discord_changed = True
+            elif result == "missing":
+                pending[fid] = discord_id
+
+        if line or has_discord:
+            if edit_changed or discord_changed:
+                updated += 1
+            else:
+                skipped += 1
+
+    return updated, skipped, errors, state_fids, pending, blocked
 
 
 def _ids_from_table(ids: str) -> list[str]:
@@ -543,11 +762,16 @@ class MemberListView(discord.ui.View):
         for m in self.all_members:
             for key in ('power', 'power_updated_at', 'combat_power', 'combat_power_updated_at'):
                 m.setdefault(key, None)
+        has_discord = False
         try:
             with closing(sqlite3.connect('db/users.sqlite', timeout=30.0)) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(users)")}
+                has_discord = "discord_id" in columns
+                discord_sql = ", discord_id" if has_discord else ""
                 rows = db.execute(
                     "SELECT fid, nickname, furnace_lv, kid, power, power_updated_at, "
-                    "combat_power, combat_power_updated_at FROM users WHERE alliance = ?",
+                    f"combat_power, combat_power_updated_at{discord_sql} "
+                    "FROM users WHERE alliance = ?",
                     (str(self.alliance_id),)).fetchall()
         except sqlite3.Error as e:
             logger.warning(f"Member list: could not load members: {e}")
@@ -557,8 +781,10 @@ class MemberListView(discord.ui.View):
             row = fresh.get(m['fid'])
             if row:
                 (_, nick, level, m['kid'], m['power'], m['power_updated_at'],
-                 m['combat_power'], m['combat_power_updated_at']) = row
+                 m['combat_power'], m['combat_power_updated_at']) = row[:8]
                 m['nickname'], m['furnace_lv'] = nick or '', level or 0
+                if has_discord:
+                    m['discord_id'] = row[8]
 
     async def refresh_after_edit(self, interaction: discord.Interaction, note,
                                  already_responded: bool = False):
@@ -854,7 +1080,7 @@ class ManageMembersView(MemberListView):
         await interaction.response.send_modal(AddMemberModal(self.alliance_id))
 
     async def _on_import(self, interaction: discord.Interaction):
-        """Bulk-add members from an uploaded .csv (no paste size limit)."""
+        """Bulk-add members from an uploaded .csv. A Discord User ID column links those players."""
         instructions = discord.Embed(
             title=f"{theme.importIcon} Import Members from CSV",
             description=(
@@ -862,9 +1088,10 @@ class ManageMembersView(MemberListView):
                 f"**Format**\n"
                 f"{theme.upperDivider}\n"
                 f"• Header row with an **`ID`** (or `FID`) column, or the bot's export file as-is.\n"
-                f"• Add **`Name`**, **`TC Level`**, **`Kingdom`**, **`Power`** or **`Combat Power`** "
+                f"• Add **`Name`**, **`TC Level`**, **`Kingdom`**, **`Power`**, **`Combat Power`**, or **`Discord User ID`** "
                 f"columns to set them. Members already in the alliance get updated, new ones "
                 f"are added already named.\n"
+                f"• Multiple rows of players with the same **`Discord User ID`** assign all those players to that user.\n"
                 f"• Levels take either form: `82` or `TC 10-2`. Power takes `134512345` or `134.5M`.\n"
                 f"• A plain list of IDs (one per line or comma-separated) works too.\n"
                 f"{theme.lowerDivider}\n\n"
@@ -921,21 +1148,23 @@ class ManageMembersView(MemberListView):
             return
 
         # Existing members get updated; new IDs are added (and named) below.
+        # A Discord user ID is one of those columns: one row is updated,
+        # unchanged, or a single couldn't-read line.
         profiles = _extract_profiles_from_csv(ids)
         known = await asyncio.to_thread(self._known_fids)
-        existing_lines = "\n".join(
-            f"{fid}, {', '.join(profile)}"
-            for fid, profile in profiles.items() if fid in known
+        guild = getattr(interaction, "guild", None)
+        server_id = getattr(guild, "id", None)
+        if server_id is None:
+            server_id = getattr(interaction, "guild_id", None)
+        updated, skipped, errors, state_fids, pending, blocked = await asyncio.to_thread(
+            _apply_member_csv, ids, self.alliance_id, server_id, known)
+        caught = enqueue_catchups(self.cog.bot, state_fids)
+        logger.info(
+            f"Member import on alliance {self.alliance_id}: "
+            f"{updated} updated, {skipped} unchanged, {len(errors)} rejected"
         )
-        updated, skipped, errors, caught = (0, 0, [], 0)
-        if existing_lines:
-            updated, skipped, errors, state_fids = await asyncio.to_thread(
-                apply_edit_lines, existing_lines, self.alliance_id)
-            caught = enqueue_catchups(self.cog.bot, state_fids)
-            logger.info(f"Member import on alliance {self.alliance_id}: "
-                        f"{updated} member(s) updated from the file")
 
-        new_fids = [f for f in fids if f not in known]
+        new_fids = [f for f in fids if f not in known and f not in blocked]
         if not new_fids:
             await interaction.edit_original_response(
                 embed=edit_result_embed(f"{theme.importIcon} Import Complete",
@@ -943,15 +1172,16 @@ class ManageMembersView(MemberListView):
             await self.refresh_after_edit(interaction, None, already_responded=True)
             return
 
-        if updated or errors:
+        if updated or skipped or errors:
             await interaction.followup.send(
                 embed=edit_result_embed(f"{theme.editListIcon} Existing Members Updated",
                                         updated, skipped, errors, caught=caught),
                 ephemeral=True)
         # Hand off only the ID column so the count isn't polluted by the export's
         # other columns; the profiles ride along so new members land already named.
-        await self.cog.add_user(interaction, self.alliance_id, "\n".join(new_fids),
-                                profiles=profiles)
+        await self.cog.add_user(
+            interaction, self.alliance_id, "\n".join(new_fids),
+            profiles=profiles, discord_ids=pending, discord_server_id=server_id)
 
     def _known_fids(self) -> set:
         try:
@@ -1404,7 +1634,8 @@ class AllianceMemberOperations(commands.Cog):
                             "• **ID** - Member ID\n"
                             "• **Name** - Member's nickname\n"
                             "• **TC Level** - Town Center level\n"
-                            "• **Kingdom** - Kingdom ID"
+                            "• **Kingdom** - Kingdom ID\n"
+                            "• **Discord User ID** - Linked Discord user"
                         ),
                         color=theme.emColor1
                     )
@@ -1422,7 +1653,8 @@ class AllianceMemberOperations(commands.Cog):
                             "• **ID** - Member ID\n"
                             "• **Name** - Member's nickname\n"
                             "• **TC Level** - Town Center level\n"
-                            "• **Kingdom** - Kingdom ID"
+                            "• **Kingdom** - Kingdom ID\n"
+                            "• **Discord User ID** - Linked Discord user"
                         ),
                         color=theme.emColor1
                     )
@@ -1740,10 +1972,13 @@ class AllianceMemberOperations(commands.Cog):
             message, alliance_id, alliance_name, ids, invoker_id, invoker_name,
             process_id=process['id'], resumed_state=details.get('resumed_state'),
             profiles=details.get('profiles'),
+            discord_ids=details.get('discord_ids'),
+            discord_server_id=details.get('discord_server_id'),
         )
 
     async def add_user(self, interaction: discord.Interaction, alliance_id: str, ids: str,
-                       profiles: Optional[dict] = None):
+                       profiles: Optional[dict] = None, discord_ids: Optional[dict] = None,
+                       discord_server_id=None):
         self.c_alliance.execute("SELECT name FROM alliance_list WHERE alliance_id = ?", (alliance_id,))
         alliance_name = self.c_alliance.fetchone()
         if alliance_name:
@@ -1807,6 +2042,8 @@ class AllianceMemberOperations(commands.Cog):
                 'invoker_id': interaction.user.id,
                 'invoker_name': interaction.user.name,
                 'profiles': profiles or {},
+                'discord_ids': discord_ids or {},
+                'discord_server_id': discord_server_id,
             },
         )
         process_queue.attach_runtime_context(process_id, {
@@ -1860,7 +2097,9 @@ class AllianceMemberOperations(commands.Cog):
                                 ids: str, invoker_id: Optional[int], invoker_name: str,
                                 process_id: Optional[int] = None,
                                 resumed_state: Optional[dict] = None,
-                                profiles: Optional[dict] = None):
+                                profiles: Optional[dict] = None,
+                                discord_ids: Optional[dict] = None,
+                                discord_server_id=None):
         progress = _MemberAddProgress(message)
         ids_list = parse_member_ids(ids)
 
@@ -1988,7 +2227,8 @@ class AllianceMemberOperations(commands.Cog):
                     self._checkpoint_member_add_state(
                         process_queue_cog, process_id, alliance_id, alliance_name,
                         ids, invoker_id, invoker_name, added_users, error_users,
-                        profiles=profiles,
+                        profiles=profiles, discord_ids=discord_ids,
+                        discord_server_id=discord_server_id,
                     )
                     raise PreemptedException()
 
@@ -2080,6 +2320,8 @@ class AllianceMemberOperations(commands.Cog):
                     error_users.append(fid)
                     await progress.edit(embed)
                     index += 1
+
+            self._apply_pending_discord_links(discord_ids, discord_server_id)
 
             # After the loop: a GIFT_REDEEM catch-up would preempt this MEMBER_ADD.
             if added_users:
@@ -2185,11 +2427,20 @@ class AllianceMemberOperations(commands.Cog):
 
         await self._notify_invoker_if_headless(progress.message, invoker_id, embed)
 
+    def _apply_pending_discord_links(self, discord_ids, server_id):
+        """Link players added from a Discord User ID column. Other players stay."""
+        if not discord_ids:
+            return
+        for fid, discord_id in discord_ids.items():
+            _link_member_discord(fid, discord_id, server_id)
+
     def _checkpoint_member_add_state(self, process_queue_cog, process_id: Optional[int],
                                      alliance_id: str, alliance_name: str, ids: str,
                                      invoker_id: Optional[int], invoker_name: str,
                                      added_users: list, error_users: list,
-                                     profiles: Optional[dict] = None):
+                                     profiles: Optional[dict] = None,
+                                     discord_ids: Optional[dict] = None,
+                                     discord_server_id=None):
         if process_queue_cog is None or process_id is None:
             return
         try:
@@ -2200,6 +2451,8 @@ class AllianceMemberOperations(commands.Cog):
                 'invoker_id': invoker_id,
                 'invoker_name': invoker_name,
                 'profiles': profiles or {},
+                'discord_ids': discord_ids or {},
+                'discord_server_id': discord_server_id,
                 'resumed_state': {
                     'added_fids': [fid for (fid, _) in added_users],
                     'error_fids': list(error_users),
@@ -2277,7 +2530,7 @@ class AllianceMemberOperations(commands.Cog):
                 db_columns = [col[0] for col in filtered_columns]
                 headers = [col[1] for col in filtered_columns]
                 members = [
-                    tuple(m[col] for col in db_columns)
+                    tuple(m.get(col) if col == "discord_id" else m[col] for col in db_columns)
                     for m in prefiltered_members
                 ]
             elif alliance_id == "all":
@@ -2919,6 +3172,7 @@ class ExportColumnSelectView(discord.ui.View):
             'state': True,
             'power': True,
             'combat_power': True,
+            'discord_id': True,
         }
 
         # Add alliance column if needed
@@ -2958,6 +3212,15 @@ class ExportColumnSelectView(discord.ui.View):
         cp_btn.callback = self.toggle_combat_power_button
         self.add_item(cp_btn)
 
+        discord_btn = discord.ui.Button(
+            label=f"{theme.verifiedIcon} Discord User ID",
+            style=discord.ButtonStyle.primary,
+            custom_id="toggle_discord",
+            row=1,
+        )
+        discord_btn.callback = self.toggle_discord_button
+        self.add_item(discord_btn)
+
         next_btn = discord.ui.Button(label="Next", emoji=theme.forwardIcon, style=discord.ButtonStyle.success, custom_id="next_step", row=2)
         next_btn.callback = self.next_button
         self.add_item(next_btn)
@@ -2993,6 +3256,9 @@ class ExportColumnSelectView(discord.ui.View):
                 elif item.custom_id == 'toggle_combat_power':
                     item.style = discord.ButtonStyle.primary if self.selected_columns['combat_power'] else discord.ButtonStyle.secondary
                     item.label = f"{theme.verifiedIcon} Combat Power" if self.selected_columns['combat_power'] else f"{theme.deniedIcon} Combat Power"
+                elif item.custom_id == 'toggle_discord':
+                    item.style = discord.ButtonStyle.primary if self.selected_columns['discord_id'] else discord.ButtonStyle.secondary
+                    item.label = f"{theme.verifiedIcon} Discord User ID" if self.selected_columns['discord_id'] else f"{theme.deniedIcon} Discord User ID"
 
     async def toggle_alliance_button(self, interaction: discord.Interaction):
         if self.include_alliance:
@@ -3084,6 +3350,9 @@ class ExportColumnSelectView(discord.ui.View):
     async def toggle_combat_power_button(self, interaction: discord.Interaction):
         await self._toggle(interaction, 'combat_power')
 
+    async def toggle_discord_button(self, interaction: discord.Interaction):
+        await self._toggle(interaction, 'discord_id')
+
     async def next_button(self, interaction: discord.Interaction):
         # Build selected columns list
         columns = []
@@ -3103,6 +3372,8 @@ class ExportColumnSelectView(discord.ui.View):
         if self.selected_columns.get('combat_power'):
             columns.append(('combat_power', 'Combat Power'))
             columns.append(('combat_power_updated_at', 'Combat Power Updated'))
+        if self.selected_columns.get('discord_id'):
+            columns.append(('discord_id', 'Discord User ID'))
         
         # Show format selection
         format_embed = discord.Embed(
@@ -3172,7 +3443,8 @@ class ExportFormatSelectView(discord.ui.View):
                 "• **ID** - Member ID\n"
                 "• **Name** - Member's nickname\n"
                 "• **TC Level** - Town Center level\n"
-                "• **Kingdom** - Kingdom ID"
+                "• **Kingdom** - Kingdom ID\n"
+                "• **Discord User ID** - Linked Discord user"
             ),
             color=theme.emColor1
         )
@@ -3189,7 +3461,8 @@ class ExportFormatSelectView(discord.ui.View):
                 "• **ID** - Member ID\n"
                 "• **Name** - Member's nickname\n"
                 "• **TC Level** - Town Center level\n"
-                "• **Kingdom** - Kingdom ID"
+                "• **Kingdom** - Kingdom ID\n"
+                "• **Discord User ID** - Linked Discord user"
             )
         
         column_view = ExportColumnSelectView(

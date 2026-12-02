@@ -19,6 +19,7 @@ from .minister_signup import (
     DAYS, EVENT_NAME, SIGNUP_MODE_LABELS, SLOT_MODE_NAMES, book_slot, booking_label, free_day, free_slot,
     get_setting, member_alliance, player_name, set_draft_time, set_setting, upsert_player,
 )
+from .minister_timestamps import CHOICES, OFF_VALUE, SET_DENIED, choice_name, read_style, save_style
 
 logger = logging.getLogger('bot')
 UNKNOWN_ID_LIMIT = 10
@@ -45,6 +46,8 @@ async def minister_settings_embed(notice: str | None = None) -> discord.Embed:
         f"└ {names_guide}\n\n"
         f"{theme.timeIcon} **Time Slot Mode**\n"
         f"└ Toggle between standard (00:00/00:30) and offset (00:00/00:15/00:45) time slots\n\n"
+        f"{theme.timeIcon} **Timestamps**\n"
+        f"└ Keep the UTC clock, and add a local Discord timestamp after it\n\n"
         f"{theme.calendarIcon} **Sign-ups**\n"
         f"└ Let players book their own slots, and set how sign-ups open, close and archive\n\n"
         f"{theme.calendarIcon} **Delete All Reservations**\n"
@@ -608,7 +611,8 @@ class MinisterSettingsView(discord.ui.View):
         if not is_global:
             for child in self.children:
                 if isinstance(child, discord.ui.Button) and child.label in [
-                    "Time Slot Mode", "Sign-ups", "Delete All Reservations", "Clear Channels", "Delete Server ID"
+                    "Time Slot Mode", "Timestamps", "Sign-ups", "Delete All Reservations", "Clear Channels",
+                    "Delete Server ID",
                 ]:
                     child.disabled = True
 
@@ -629,6 +633,12 @@ class MinisterSettingsView(discord.ui.View):
             return
 
         await self.cog.show_time_slot_mode_menu(interaction)
+
+    @discord.ui.button(label="Timestamps", style=discord.ButtonStyle.secondary, emoji=f"{theme.timeIcon}", row=1)
+    async def timestamps(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await require_global_admin(interaction, SET_DENIED):
+            return
+        await self.cog.show_timestamps_menu(interaction)
 
     @discord.ui.button(label="Sign-ups", style=discord.ButtonStyle.secondary, emoji=f"{theme.calendarIcon}", row=1)
     async def signups(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1670,6 +1680,72 @@ class MinisterMenu(commands.Cog):
         back_button.callback = back_callback
         view.add_item(back_button)
         await safe_edit_message(interaction, embed=embed, view=view, content=None)
+
+    async def show_timestamps_menu(self, interaction: discord.Interaction, notice: str | None = None):
+        """Show timestamp style selection menu."""
+        current_label = choice_name(read_style(self.svs_conn))
+        embed = discord.Embed(
+            title=f"{theme.timeIcon} Timestamps",
+            description=(
+                f"**Current:** {current_label}\n\n"
+                "**Off:**\n"
+                "└ Each slot clock stays `HH:MM`\n\n"
+                "**Discord timestamp:**\n"
+                "└ Short Time, Long Time, Short Date/Time, Long Date/Time, and Relative follow the UTC clock\n"
+                "└ Discord shows that style in each reader's local time\n"
+                "└ A day with no date stays `HH:MM`\n"
+                "└ The day header stays the plain date\n\n"
+                f"{theme.warnIcon} **Warning:** Changing the style will automatically migrate all existing "
+                "reservation outputs to the selected time format."
+            ),
+            color=theme.emColor1,
+        )
+        if notice:
+            embed.description = f"{notice}\n\n{embed.description}"
+
+        view = discord.ui.View(timeout=confirm_timeout())
+        select = discord.ui.Select(
+            placeholder="Choose a timestamp style:",
+            options=[
+                discord.SelectOption(label=label, description=description, value=value)
+                for label, value, description in CHOICES
+            ],
+        )
+
+        async def select_callback(interaction: discord.Interaction):
+            if not await require_global_admin(interaction, SET_DENIED):
+                return
+            value = select.values[0]
+            saved = read_style(self.svs_conn)
+            current = OFF_VALUE if saved is None else saved
+            if value == current:
+                await self.show_timestamps_menu(interaction, f"{theme.infoIcon} Already using this style.")
+                return
+            await self.apply_timestamp_style(interaction, value)
+
+        select.callback = select_callback
+        view.add_item(select)
+
+        back_button = discord.ui.Button(label="Back", style=discord.ButtonStyle.primary, emoji=f"{theme.backIcon}")
+
+        async def back_callback(interaction: discord.Interaction):
+            await self.show_settings_menu(interaction)
+
+        back_button.callback = back_callback
+        view.add_item(back_button)
+        await safe_edit_message(interaction, embed=embed, view=view, content=None)
+
+    async def apply_timestamp_style(self, interaction: discord.Interaction, value: str) -> None:
+        """Answer the click, store the style, then rewrite the standing day posts."""
+        try:
+            await interaction.response.defer()
+            label = save_style(self.svs_conn, value)
+            post = self.bot.get_cog("MinisterPost")
+            if post:
+                await post.refresh_days(DAYS)
+            await self.show_timestamps_menu(interaction, f"{theme.verifiedIcon} Timestamps set to **{label}**.")
+        except Exception as e:
+            await interaction.followup.send(f"{theme.deniedIcon} Error updating timestamps: {e}", ephemeral=True)
 
     async def migrate_time_slots(self, interaction: discord.Interaction, old_mode: int, new_mode: int):
         """Migrate all reservations and draft slots from old mode to new mode"""

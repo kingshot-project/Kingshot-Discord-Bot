@@ -457,15 +457,20 @@ def slot_blocks(slots: list[str]) -> list[list[str]]:
     return blocks
 
 
-def _slot_line(slot: str, booking: tuple[str | None, str] | None) -> str:
+def _slot_line(slot: str, booking: tuple[str | None, str] | None, clock: str | None = None) -> str:
+    shown = f"`{slot}`" if clock is None else clock
     if booking is None:
-        return f"`{slot}` open"
+        return f"{shown} open"
     label, nickname = booking
-    return f"`{slot}` " + player_label(label, nickname)
+    return f"{shown} " + player_label(label, nickname)
 
 
-def block_lines(block: list[str], booked: dict[str, tuple[str | None, str]]) -> str:
-    return "\n".join(_slot_line(slot, booked.get(slot)) for slot in block)
+def block_lines(block: list[str], booked: dict[str, tuple[str | None, str]], *, clock_for=None) -> str:
+    lines = []
+    for slot in block:
+        clock = None if clock_for is None else clock_for(slot)
+        lines.append(_slot_line(slot, booked.get(slot), clock))
+    return "\n".join(lines)
 
 
 def usual_slot(conn: sqlite3.Connection, fid: int, appointment_type: str, last_n: int = 3) -> str | None:

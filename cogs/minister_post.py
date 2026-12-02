@@ -32,6 +32,7 @@ from .minister_signup import (
     get_reference,
     get_setting,
     is_day_closed,
+    list_style,
     known_players,
     log_player,
     may_sign_up,
@@ -708,13 +709,14 @@ class MinisterPost(commands.Cog):
         slots = self.day_slots()
         booked = self.booked_slots(appointment_type)
         taken = sum(1 for slot in slots if slot in booked)
+        style = list_style(self.svs_conn)
         embed = discord.Embed(
             title=self.day_title(appointment_type, state.battle_saturday),
             description=self.day_description(appointment_type, state, taken, len(slots)),
             color=theme.emColor1,
         )
         for title, block in zip(BLOCK_TITLES, slot_blocks(slots)):
-            for name, value in pack_block_fields(title, block_lines(block, booked)):
+            for name, value in pack_block_fields(title, block_lines(block, booked, style)):
                 embed.add_field(name=name, value=value, inline=False)
         return embed
 

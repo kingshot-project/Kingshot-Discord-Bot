@@ -16,8 +16,9 @@ from .alliance_api_sync import syncs_names
 from .alliance_member_edit import apply_member_edit
 from .minister_schedule import day_slots
 from .minister_signup import (
-    DAYS, EVENT_NAME, SIGNUP_MODE_LABELS, SLOT_MODE_NAMES, book_slot, booking_label, free_day, free_slot,
-    get_setting, member_alliance, player_name, set_draft_time, set_setting, upsert_player,
+    DAYS, EVENT_NAME, LIST_CODE_ALLIANCE, LIST_CODE_NAME, LIST_SHOW_ALLIANCE, SIGNUP_MODE_LABELS,
+    SLOT_MODE_NAMES, book_slot, booking_label, free_day, free_slot, get_setting, list_style, member_alliance,
+    player_name, set_draft_time, set_setting, upsert_player,
 )
 
 logger = logging.getLogger('bot')
@@ -47,6 +48,8 @@ async def minister_settings_embed(notice: str | None = None) -> discord.Embed:
         f"└ Toggle between standard (00:00/00:30) and offset (00:00/00:15/00:45) time slots\n\n"
         f"{theme.calendarIcon} **Sign-ups**\n"
         f"└ Let players book their own slots, and set how sign-ups open, close and archive\n\n"
+        f"{theme.listIcon} **List**\n"
+        f"└ {LIST_GUIDE}\n\n"
         f"{theme.calendarIcon} **Delete All Reservations**\n"
         f"└ Clear appointments for a specific day\n\n"
         f"{theme.announceIcon} **Clear Channels**\n"
@@ -443,6 +446,15 @@ def signup_settings_embed(conn: sqlite3.Connection, notice: str | None = None) -
 
 
 SIGNUPS_DENIED = "You do not have permission to change sign-up settings."
+LIST_DENIED = "You do not have permission to change list settings."
+LIST_GUIDE = (
+    "List chooses whether the day post and /minister_list show the alliance, "
+    "and whether the alliance and the name are in code."
+)
+
+
+def list_settings_embed() -> discord.Embed:
+    return discord.Embed(title=f"{theme.listIcon} List", description=LIST_GUIDE, color=theme.emColor1)
 
 
 class CloseTimeModal(discord.ui.Modal):
@@ -597,6 +609,50 @@ class SignupSettingsView(discord.ui.View):
         await self.cog.show_settings_menu(interaction)
 
 
+class ListSettingsView(discord.ui.View):
+    def __init__(self, cog):
+        super().__init__(timeout=menu_timeout())
+        self.cog = cog
+        style = list_style(cog.svs_conn)
+        show_toggle(self.alliance, "Alliance", style.show_alliance)
+        show_toggle(self.code_alliance, "Alliance in code", style.code_alliance)
+        show_toggle(self.code_name, "Name in code", style.code_name)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await require_global_admin(interaction, LIST_DENIED)
+
+    async def _flip(self, interaction: discord.Interaction, key: str):
+        if not await require_global_admin(interaction, LIST_DENIED):
+            return
+        style = list_style(self.cog.svs_conn)
+        current = {
+            LIST_SHOW_ALLIANCE: style.show_alliance,
+            LIST_CODE_ALLIANCE: style.code_alliance,
+            LIST_CODE_NAME: style.code_name,
+        }[key]
+        set_setting(self.cog.svs_conn, key, "0" if current else "1")
+        await self.cog.show_list_settings(interaction)
+        post = self.cog.bot.get_cog("MinisterPost")
+        if post:
+            await post.refresh_days(DAYS)
+
+    @discord.ui.button(label="Alliance: On", style=discord.ButtonStyle.success, row=0)
+    async def alliance(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._flip(interaction, LIST_SHOW_ALLIANCE)
+
+    @discord.ui.button(label="Alliance in code: Off", style=discord.ButtonStyle.secondary, row=0)
+    async def code_alliance(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._flip(interaction, LIST_CODE_ALLIANCE)
+
+    @discord.ui.button(label="Name in code: Off", style=discord.ButtonStyle.secondary, row=0)
+    async def code_name(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._flip(interaction, LIST_CODE_NAME)
+
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.primary, emoji=f"{theme.backIcon}", row=1)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.cog.show_settings_menu(interaction)
+
+
 class MinisterSettingsView(discord.ui.View):
     def __init__(self, bot, cog, is_global: bool = False):
         super().__init__(timeout=menu_timeout())
@@ -608,7 +664,8 @@ class MinisterSettingsView(discord.ui.View):
         if not is_global:
             for child in self.children:
                 if isinstance(child, discord.ui.Button) and child.label in [
-                    "Time Slot Mode", "Sign-ups", "Delete All Reservations", "Clear Channels", "Delete Server ID"
+                    "Time Slot Mode", "Sign-ups", "List", "Delete All Reservations", "Clear Channels",
+                    "Delete Server ID",
                 ]:
                     child.disabled = True
 
@@ -635,6 +692,12 @@ class MinisterSettingsView(discord.ui.View):
         if not await require_global_admin(interaction, SIGNUPS_DENIED):
             return
         await self.cog.show_signup_settings(interaction)
+
+    @discord.ui.button(label="List", style=discord.ButtonStyle.secondary, emoji=f"{theme.listIcon}", row=1)
+    async def open_list(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await require_global_admin(interaction, LIST_DENIED):
+            return
+        await self.cog.show_list_settings(interaction)
 
     @discord.ui.button(label="Delete All Reservations", style=discord.ButtonStyle.danger, emoji=f"{theme.calendarIcon}", row=2)
     async def clear_reservations(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1563,6 +1626,9 @@ class MinisterMenu(commands.Cog):
     async def show_signup_settings(self, interaction: discord.Interaction, notice: str | None = None):
         view = SignupSettingsView(self)
         await safe_edit_message(interaction, embed=signup_settings_embed(self.svs_conn, notice), view=view, content=None)
+
+    async def show_list_settings(self, interaction: discord.Interaction):
+        await safe_edit_message(interaction, embed=list_settings_embed(), view=ListSettingsView(self), content=None)
 
     async def show_activity_selection_for_update(self, interaction: discord.Interaction):
         """Show activity selection for updating names"""

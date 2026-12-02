@@ -58,7 +58,8 @@ logger = logging.getLogger('bot')
 
 DAY_CODES = {"Construction Day": "construction", "Research Day": "research", "Troops Training Day": "training"}
 DAY_ICONS = {"Construction Day": "constructionIcon", "Research Day": "researchIcon", "Troops Training Day": "trainingIcon"}
-BLOCK_TITLES = ("🌙 00:00–05:45", "🌅 06:00–11:45", "☀️ 12:00–17:45", "🌆 18:00–23:45")
+BLOCK_TITLES = ("00:00–05:45", "06:00–11:45", "12:00–17:45", "18:00–23:45")
+BLOCK_EMOJIS = ("🌙", "🌅", "☀️", "🌆")
 SPACER = "\u200b"
 SIGNUP_MODES = ("fcfs", "apply")
 ROUTING_MODE = "fcfs"  # registered views carry every button so clicks route in any mode
@@ -324,9 +325,8 @@ def tag_button(cog, fid: int, after_tag, row: int) -> discord.ui.Button:
 def block_select(blocks: list[list[str]], chosen: int | None, count_label, callback,
                  only_used: bool) -> discord.ui.Select:
     options = []
-    for index, (heading, block) in enumerate(zip(BLOCK_TITLES, blocks)):
+    for index, (emoji, span, block) in enumerate(zip(BLOCK_EMOJIS, BLOCK_TITLES, blocks)):
         if block or not only_used:
-            emoji, span = heading.split(" ", 1)
             options.append(discord.SelectOption(label=f"{span} · {count_label(block)}", value=str(index),
                                                 emoji=emoji, default=index == chosen))
     select = discord.ui.Select(placeholder="Pick a six-hour block…", options=options, row=0)
@@ -584,6 +584,23 @@ class IdentityFlow:
             await self.refresh(days)
 
 
+def pack_block_fields(title: str, text: str) -> list[tuple[str, str]]:
+    if not text:
+        return [(title, SPACER)]
+    groups, current, size = [], [], 0
+    for line in text.split("\n"):
+        extra = len(line) if not current else len(line) + 1
+        if current and size + extra > FIELD_LIMIT:
+            groups.append(current)
+            current, size = [line], len(line)
+        else:
+            current.append(line)
+            size += extra
+    groups.append(current)
+    return [(title if index == 0 else f"{title} (continued)", "\n".join(group))
+            for index, group in enumerate(groups)]
+
+
 class MinisterPost(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -696,8 +713,9 @@ class MinisterPost(commands.Cog):
             description=self.day_description(appointment_type, state, taken, len(slots)),
             color=theme.emColor1,
         )
-        for name, block in zip(BLOCK_TITLES, slot_blocks(slots)):
-            embed.add_field(name=name, value=block_lines(block, booked)[:FIELD_LIMIT] or SPACER, inline=False)
+        for title, block in zip(BLOCK_TITLES, slot_blocks(slots)):
+            for name, value in pack_block_fields(title, block_lines(block, booked)):
+                embed.add_field(name=name, value=value, inline=False)
         return embed
 
     def day_view(self, appointment_type: str, state: DayState | None = None) -> DayPostView:

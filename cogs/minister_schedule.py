@@ -878,19 +878,23 @@ class MinisterSchedule(commands.Cog):
             if all_or_available == "all":
                 time_list, _ = self.generate_time_list(booked_times)
 
-                # Format the time list for the embed
-                time_list = "\n".join(time_list)
-
                 if time_list:
-                    embed = discord.Embed(
-                        title=f"Schedule for {appointment_type}",
-                        description=time_list,
-                        color=theme.emColor1
-                    )
-                    try:
-                        await interaction.edit_original_response(embed=embed)
-                    except discord.NotFound:
-                        pass  # Interaction expired; nothing to do
+                    # Embed descriptions hold 4096 characters, so a long schedule goes out in parts.
+                    # The title is the schedule label, so the description is the slot lines.
+                    for index, chunk in enumerate(self.split_message_content("", time_list, max_length=4000)):
+                        title = f"Schedule for {appointment_type}" if index == 0 else f"Schedule for {appointment_type} (continued)"
+                        embed = discord.Embed(
+                            title=title,
+                            description=chunk.removeprefix("\n"),
+                            color=theme.emColor1
+                        )
+                        try:
+                            if index == 0:
+                                await interaction.edit_original_response(embed=embed)
+                            else:
+                                await interaction.followup.send(embed=embed)
+                        except discord.NotFound:
+                            pass  # Interaction expired; nothing to do
 
             elif all_or_available == "available only":
                 available_slots = self.generate_available_time_list(booked_times)

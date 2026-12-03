@@ -434,7 +434,7 @@ def signup_settings_embed(conn: sqlite3.Connection, notice: str | None = None) -
         f"└ On: the Sunday after the battle (00:00 UTC), the schedule is archived and cleared for the next "
         f"{EVENT_NAME}. Off: a bot admin taps **Start New Cycle**.",
         f"{theme.timeIcon} **Close Time**: {close_time}",
-        "└ How long before each day starts that sign-ups close.",
+        "└ How long before a day starts that sign-ups close. Leaders pick the day in the leaders' panel.",
     ]
     description = "Let players book their own minister slots from the day posts.\n\n" + "\n".join(lines)
     if notice:
@@ -1083,7 +1083,7 @@ class MinisterMenu(commands.Cog):
                 f"└ Shows available Research Day slots\n\n"
                 f"{theme.trainingIcon} **Training Channel**\n"
                 f"└ Shows available Training Day slots\n\n"
-                f"{theme.listIcon} **Log Channel**\n"
+                f"{theme.documentIcon} **Log Channel**\n"
                 f"└ Receives all change notifications\n\n"
                 f"{theme.lowerDivider}\n\n"
                 f"Select a channel type to configure:"

@@ -24,7 +24,9 @@ from .minister_signup import (
     closed_by_time,
     current_cycle,
     cut_name,
+    date_text,
     day_closes_at,
+    day_date,
     free_slot,
     get_application,
     get_fields,
@@ -43,7 +45,6 @@ from .minister_signup import (
     player_for_discord,
     player_name,
     player_tag,
-    prep_day_dates,
     save_application,
     set_player_tag,
     set_reference,
@@ -58,8 +59,7 @@ logger = logging.getLogger('bot')
 
 DAY_CODES = {"Construction Day": "construction", "Research Day": "research", "Troops Training Day": "training"}
 DAY_ICONS = {"Construction Day": "constructionIcon", "Research Day": "researchIcon", "Troops Training Day": "trainingIcon"}
-BLOCK_TITLES = ("00:00–05:45", "06:00–11:45", "12:00–17:45", "18:00–23:45")
-BLOCK_EMOJIS = ("🌙", "🌅", "☀️", "🌆")
+BLOCK_TITLES = ("🌙 00:00–05:45", "🌅 06:00–11:45", "☀️ 12:00–17:45", "🌆 18:00–23:45")
 SPACER = "\u200b"
 SIGNUP_MODES = ("fcfs", "apply")
 ROUTING_MODE = "fcfs"  # registered views carry every button so clicks route in any mode
@@ -325,8 +325,9 @@ def tag_button(cog, fid: int, after_tag, row: int) -> discord.ui.Button:
 def block_select(blocks: list[list[str]], chosen: int | None, count_label, callback,
                  only_used: bool) -> discord.ui.Select:
     options = []
-    for index, (emoji, span, block) in enumerate(zip(BLOCK_EMOJIS, BLOCK_TITLES, blocks)):
+    for index, (heading, block) in enumerate(zip(BLOCK_TITLES, blocks)):
         if block or not only_used:
+            emoji, span = heading.split(" ", 1)
             options.append(discord.SelectOption(label=f"{span} · {count_label(block)}", value=str(index),
                                                 emoji=emoji, default=index == chosen))
     select = discord.ui.Select(placeholder="Pick a six-hour block…", options=options, row=0)
@@ -665,18 +666,14 @@ class MinisterPost(commands.Cog):
 
     def day_title(self, appointment_type: str, battle_saturday: date | None) -> str:
         title = f"{getattr(theme, DAY_ICONS[appointment_type])} {appointment_type}"
-        if battle_saturday is None:
-            return title
-        day = prep_day_dates(battle_saturday)[appointment_type]
-        return f"{title} · {day:%a} {day.day} {day:%b}"
+        day = day_date(self.svs_conn, appointment_type, battle_saturday)
+        return f"{title} · {date_text(day)}" if day else title
 
     def closing_text(self, appointment_type: str, state: DayState) -> str | None:
         if state.closed:
             return CLOSED_LABEL
-        if state.battle_saturday is None:
-            return None
         closes_at = day_closes_at(self.svs_conn, appointment_type, state.battle_saturday)
-        return f"Sign-ups close <t:{int(closes_at.timestamp())}:f>"
+        return f"Sign-ups close <t:{int(closes_at.timestamp())}:f>" if closes_at else None
 
     def day_description(self, appointment_type: str, state: DayState, taken: int, total: int) -> str:
         if state.mode == "apply":

@@ -9,6 +9,7 @@ import sqlite3
 import logging
 from datetime import datetime
 from .pimp_my_bot import theme, menu_timeout
+from . import minister_reminders
 from .minister_signup import (
     DAY_CHANNEL_CONTEXTS, DAYS, alliance_name, apply_new_setup_defaults, book_slot, booking_text, ensure_signup_schema,
     free_day, free_slot, get_reference, list_booked_line, list_style, member_alliance, normalise_tag, player_name,
@@ -17,6 +18,11 @@ from .minister_signup import (
 from .permission_handler import PermissionManager
 
 logger = logging.getLogger('bot')
+
+WAITING_FOR_SERVER = (
+    "Minister schedule waits for a server: none is saved as the minister server and the bot "
+    "is in {count} servers. The first server to open Minister Scheduling keeps it."
+)
 
 DAY_CHANNEL_TYPES = [discord.ChannelType.text]
 LOG_CHANNEL_TYPES = [
@@ -196,12 +202,38 @@ class MinisterSchedule(commands.Cog):
         self.svs_conn.execute("PRAGMA journal_mode=WAL")
         self.svs_conn.execute("PRAGMA synchronous=NORMAL")
 
-        if scope_minister_tables(self.svs_conn):
-            ensure_signup_schema(self.svs_conn)
+        self.scope_waits_for_guilds = not scope_minister_tables(self.svs_conn)
+        if not self.scope_waits_for_guilds:
+            self.open_minister_tables()
+
+    def open_minister_tables(self):
+        ensure_signup_schema(self.svs_conn)
+        minister_reminders.ensure_schema(self.svs_conn)
         self.svs_conn.commit()
+
+    async def cog_load(self):
+        minister_reminders.start(self.bot)
+        if self.scope_waits_for_guilds:
+            self.scope_task = asyncio.create_task(self.scope_onto_only_guild())
+
+    async def scope_onto_only_guild(self):
+        await self.bot.wait_until_ready()
+        guilds = self.bot.guilds
+        if len(guilds) == 1:
+            self.scope_onto(guilds[0].id)
+        else:
+            logger.warning(WAITING_FOR_SERVER.format(count=len(guilds)))
+
+    def scope_onto(self, guild_id: int):
+        # Only a schedule with no saved minister server waits for one
+        if self.scope_waits_for_guilds and scope_minister_tables(self.svs_conn, guild_id):
+            self.scope_waits_for_guilds = False
+            self.open_minister_tables()
+            logger.info(f"Minister schedule moved onto server {guild_id}")
 
     async def cog_unload(self):
         """Close database connections when cog is unloaded."""
+        minister_reminders.stop()
         try:
             self.users_conn.close()
             self.settings_conn.close()

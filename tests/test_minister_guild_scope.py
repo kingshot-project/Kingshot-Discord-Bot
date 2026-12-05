@@ -8,7 +8,7 @@ import pytest
 
 from cogs.alliance import Alliance
 from cogs.minister_post import DayPostView
-from cogs.minister_schedule import ChannelSelect
+from cogs.minister_schedule import ChannelSelect, MinisterSchedule, WAITING_FOR_SERVER
 from cogs.minister_signup import (
     book_slot,
     ensure_signup_schema,
@@ -26,10 +26,6 @@ DAY = "Research Day"
 OTHER = "Construction Day"
 SERVER_A = 11
 SERVER_B = 22
-LEFT_UNCHANGED = (
-    "Minister schedule was left unchanged: rows exist and reference context "
-    "'minister guild id' is missing"
-)
 SERVER_ONLY = f"{theme.deniedIcon} This command must be used in a server, not in DMs."
 SERVER_ONLY_TEMPLATE = 'f"{theme.deniedIcon} This command must be used in a server, not in DMs."'
 
@@ -149,7 +145,7 @@ def test_rows_without_the_pin_leave_the_file_unchanged(tmp_path, caplog, stateme
     with caplog.at_level(logging.ERROR, logger="bot"):
         assert scope_minister_tables(conn) is False
     assert "\n".join(conn.iterdump()) == before
-    assert [record.getMessage() for record in caplog.records] == [LEFT_UNCHANGED]
+    assert caplog.records == []
     ensure_signup_schema(conn)
     columns = [row[1] for row in conn.execute("PRAGMA table_info(appointments)")]
     assert "guild_id" not in columns and "alliance_tag" not in columns
@@ -186,3 +182,50 @@ def test_a_server_with_no_minister_rows_stays_empty():
     assert booked(conn, SERVER_A) == "14:15"
     assert get_reference(conn, SERVER_A, f"{DAY} channel") == 100
     assert get_setting(conn, SERVER_A, "mode") == "fcfs"
+
+
+def old_install(path):
+    conn = sqlite3.connect(path)
+    conn.executescript(OLD_TABLES)
+    conn.execute("INSERT INTO appointments VALUES (7, ?, '14:15', 5)", (DAY,))
+    conn.commit()
+    conn.close()
+
+
+def schedule_cog(tmp_path, monkeypatch, guild_ids):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "db").mkdir()
+    old_install(tmp_path / "db" / "svs.sqlite")
+
+    async def ready():
+        return None
+
+    guilds = [SimpleNamespace(id=guild_id) for guild_id in guild_ids]
+    cog = MinisterSchedule(SimpleNamespace(guilds=guilds, wait_until_ready=ready))
+    assert cog.scope_waits_for_guilds is True
+    return cog
+
+
+def test_with_no_pin_the_only_server_keeps_the_schedule(tmp_path, monkeypatch):
+    cog = schedule_cog(tmp_path, monkeypatch, [SERVER_A])
+    try:
+        asyncio.run(cog.scope_onto_only_guild())
+        assert cog.scope_waits_for_guilds is False
+        assert booked(cog.svs_conn, SERVER_A) == "14:15"
+    finally:
+        cog.svs_conn.close()
+
+
+def test_with_no_pin_and_two_servers_the_first_to_open_the_menu_keeps_it(tmp_path, monkeypatch, caplog):
+    cog = schedule_cog(tmp_path, monkeypatch, [SERVER_A, SERVER_B])
+    try:
+        with caplog.at_level(logging.WARNING, logger="bot"):
+            asyncio.run(cog.scope_onto_only_guild())
+        assert [record.getMessage() for record in caplog.records] == [WAITING_FOR_SERVER.format(count=2)]
+        assert cog.scope_waits_for_guilds is True
+        cog.scope_onto(SERVER_B)
+        cog.scope_onto(SERVER_A)
+        assert booked(cog.svs_conn, SERVER_B) == "14:15"
+        assert booked(cog.svs_conn, SERVER_A) is None
+    finally:
+        cog.svs_conn.close()

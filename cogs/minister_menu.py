@@ -16,6 +16,7 @@ from .pimp_my_bot import (
 from .alliance_api_sync import syncs_names
 from .alliance_member_edit import apply_member_edit
 from .minister_schedule import day_slots
+from . import minister_reminders
 from .minister_signup import (
     DAYS, EVENT_NAME, LIST_CODE_ALLIANCE, LIST_CODE_NAME, LIST_SHOW_ALLIANCE, SIGNUP_MODE_LABELS,
     SLOT_MODE_NAMES, book_slot, booking_label, day_list_text, free_day, free_slot, get_reference, get_setting,
@@ -49,6 +50,8 @@ async def minister_settings_embed(notice: str | None = None) -> discord.Embed:
         f"└ {names_guide}\n\n"
         f"{theme.timeIcon} **Time Slot Mode**\n"
         f"└ Toggle between standard (00:00/00:30) and offset (00:00/00:15/00:45) time slots\n\n"
+        f"{theme.bellIcon} **{minister_reminders.BUTTON_LABEL}**\n"
+        f"└ {minister_reminders.MENU_SENTENCE}\n\n"
         f"{theme.calendarIcon} **Sign-ups**\n"
         f"└ Let players book their own slots, and set how sign-ups open, close and archive\n\n"
         f"{theme.listIcon} **List Display**\n"
@@ -706,7 +709,8 @@ class MinisterSettingsView(discord.ui.View):
         if not is_global:
             for child in self.children:
                 if isinstance(child, discord.ui.Button) and child.label in [
-                    "Time Slot Mode", "Sign-ups", "List Display", "Delete All Reservations", "Clear Channels"
+                    "Time Slot Mode", minister_reminders.BUTTON_LABEL, "Sign-ups", "List Display",
+                    "Delete All Reservations", "Clear Channels",
                 ]:
                     child.disabled = True
 
@@ -728,13 +732,18 @@ class MinisterSettingsView(discord.ui.View):
 
         await self.cog.show_time_slot_mode_menu(interaction)
 
+    @discord.ui.button(label=minister_reminders.BUTTON_LABEL, style=discord.ButtonStyle.secondary,
+                       emoji=f"{theme.bellIcon}", row=1)
+    async def slot_reminders(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await minister_reminders.open_leads(self.cog, interaction)
+
     @discord.ui.button(label="Sign-ups", style=discord.ButtonStyle.secondary, emoji=f"{theme.calendarIcon}", row=1)
     async def signups(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await require_global_admin(interaction, SIGNUPS_DENIED):
             return
         await self.cog.show_signup_settings(interaction)
 
-    @discord.ui.button(label="List Display", style=discord.ButtonStyle.secondary, emoji=f"{theme.listIcon}", row=1)
+    @discord.ui.button(label="List Display", style=discord.ButtonStyle.secondary, emoji=f"{theme.listIcon}", row=2)
     async def open_list(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await require_global_admin(interaction, LIST_DENIED):
             return
@@ -1111,6 +1120,10 @@ class MinisterMenu(commands.Cog):
             await interaction.response.send_message(
                 f"{theme.deniedIcon} This command must be used in a server, not in DMs.", ephemeral=True)
             return
+
+        schedule = self.bot.get_cog("MinisterSchedule")
+        if schedule is not None:
+            schedule.scope_onto(interaction.guild.id)
 
         # Get channel status and permissions
         channel_status, embed_color = await self.get_channel_status_display(interaction.guild)

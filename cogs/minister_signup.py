@@ -9,6 +9,7 @@ from typing import NamedTuple
 from discord.utils import escape_markdown
 
 from .alliance_member_edit import is_placeholder_name
+from .minister_reminders import LEADS_TABLE, LINE_OFF, SENT_TABLE
 from .notification_event_types import calculate_next_occurrence
 
 logger = logging.getLogger('bot')
@@ -45,6 +46,8 @@ SCOPED_ROW_TABLES = (
     "minister_sheet_imports",
     "minister_archives",
     "minister_change_history",
+    "minister_reminder_leads",
+    "minister_reminder_sent",
 )
 
 SIGNUP_TABLES = """
@@ -264,6 +267,25 @@ def _rebuild_sheet_imports(conn: sqlite3.Connection, pin: int | None) -> None:
     )
 
 
+def _rebuild_reminder_leads(conn: sqlite3.Connection, pin: int | None) -> None:
+    _replace_table(
+        conn, "minister_reminder_leads", LEADS_TABLE.format(name="minister_reminder_leads_guild"),
+        """INSERT INTO minister_reminder_leads_guild (guild_id, minutes)
+           SELECT ?, minutes FROM minister_reminder_leads""",
+        pin,
+    )
+
+
+def _rebuild_reminder_sent(conn: sqlite3.Connection, pin: int | None) -> None:
+    _replace_table(
+        conn, "minister_reminder_sent", SENT_TABLE.format(name="minister_reminder_sent_guild"),
+        """INSERT INTO minister_reminder_sent_guild
+               (guild_id, appointment_type, fid, slot_unix, lead_minutes, outcome)
+           SELECT ?, appointment_type, fid, slot_unix, lead_minutes, outcome FROM minister_reminder_sent""",
+        pin,
+    )
+
+
 def _stamp_guild_column(conn: sqlite3.Connection, table: str, pin: int | None) -> None:
     columns = _table_columns(conn, table)
     if not columns or "guild_id" in columns:
@@ -285,6 +307,8 @@ def _rebuild_scoped_tables(conn: sqlite3.Connection, pin: int | None) -> None:
         _rebuild_fields(conn, pin)
         _rebuild_sheet_problems(conn, pin)
         _rebuild_sheet_imports(conn, pin)
+        _rebuild_reminder_leads(conn, pin)
+        _rebuild_reminder_sent(conn, pin)
         _stamp_guild_column(conn, "minister_archives", pin)
         _stamp_guild_column(conn, "minister_change_history", pin)
         conn.execute("COMMIT")
@@ -298,21 +322,19 @@ def _rebuild_scoped_tables(conn: sqlite3.Connection, pin: int | None) -> None:
         conn.isolation_level = previous
 
 
-def scope_minister_tables(conn: sqlite3.Connection) -> bool:
-    """Copy the shared schedule onto the pinned guild once.
+def scope_minister_tables(conn: sqlite3.Connection, only_guild: int | None = None) -> bool:
+    """Copy the shared schedule onto the pinned guild once, or onto only_guild with no pin.
 
     A later start that already finds appointments.guild_id records the repair and
-    does not copy again. Rows with no minister guild id pin are left as they are.
+    does not copy again. Rows with neither a pin nor only_guild are left as they are.
     """
     if appointments_are_scoped(conn):
         _record_guild_scope_repair(conn)
         return True
     pin = _minister_pin(conn)
+    if pin is None:
+        pin = only_guild
     if _schedule_rows_exist(conn) and pin is None:
-        logger.error(
-            "Minister schedule was left unchanged: rows exist and reference context "
-            "'minister guild id' is missing"
-        )
         conn.rollback()
         return False
     _rebuild_scoped_tables(conn, pin)
@@ -884,18 +906,21 @@ def list_booked_line(slot: str, label: str | None, name: str, fid, style: ListSt
 
 
 def _slot_line(slot: str, booking: tuple[str | None, str] | None, style: ListStyle | None = None,
-               clock: str | None = None) -> str:
+               clock: str | None = None, reminders_off: bool = False) -> str:
     shown = clock or f"`{slot}`"
     if booking is None:
         return f"{shown} open"
     label, nickname = booking
-    return f"{shown} " + day_list_text(label, nickname, style or DEFAULT_LIST_STYLE)
+    line = f"{shown} " + day_list_text(label, nickname, style or DEFAULT_LIST_STYLE)
+    return f"{line} {LINE_OFF}" if reminders_off else line
 
 
 def block_lines(block: list[str], booked: dict[str, tuple[str | None, str]], style: ListStyle | None = None,
-                *, clock_for=None) -> str:
+                *, clock_for=None, off_slots=None) -> str:
+    off = {str(slot) for slot in (off_slots or ())}
     return "\n".join(
-        _slot_line(slot, booked.get(slot), style, clock_for(slot) if clock_for else None) for slot in block)
+        _slot_line(slot, booked.get(slot), style, clock_for(slot) if clock_for else None, slot in off)
+        for slot in block)
 
 
 def usual_slot(conn: sqlite3.Connection, guild_id: int, fid: int, appointment_type: str, last_n: int = 3

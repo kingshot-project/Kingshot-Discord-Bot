@@ -333,15 +333,15 @@ def test_minister_settings_rows_balanced():
     rows = {}
     for child in view.children:
         rows.setdefault(child.row, []).append(child.label)
-    assert list(rows.values()) == [["Update Names", "Time Slot Mode", "Sign-ups", "List Display"],
-                                   ["Delete All Reservations", "Clear Channels", "Back"]]
+    assert list(rows.values()) == [["Update Names", "Time Slot Mode", "Slot Reminders", "Sign-ups"],
+                                   ["List Display", "Delete All Reservations", "Clear Channels", "Back"]]
 
 
 def test_minister_settings_embed_lists_every_button_in_order():
     text = _run(mm.minister_settings_embed("Done")).description
     assert text.startswith(f"{mm.theme.verifiedIcon} **Done**")
-    names = ("Update Names", "Time Slot Mode", "Sign-ups", "List Display", "Delete All Reservations",
-             "Clear Channels")
+    names = ("Update Names", "Time Slot Mode", "Slot Reminders", "Sign-ups", "List Display",
+             "Delete All Reservations", "Clear Channels")
     positions = [text.index(f"**{name}**") for name in names]
     assert positions == sorted(positions)
 

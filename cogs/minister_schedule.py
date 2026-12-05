@@ -226,7 +226,6 @@ class MinisterSchedule(commands.Cog):
         self.svs_conn.commit()
 
     async def cog_load(self):
-        minister_reminders.ensure_schema(self.svs_conn)
         minister_reminders.start(self.bot)
 
     async def cog_unload(self):

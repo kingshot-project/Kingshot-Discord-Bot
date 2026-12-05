@@ -1,7 +1,8 @@
 """Direct messages before a minister slot.
 
-Leads are whole minutes in ``minister_reminder_leads``. The table starts with
-one row, 15. Each lead sends one DM. The instant is the UTC date assigned on
+Leads are whole minutes in ``minister_reminder_leads``. The table starts
+empty, so reminders are off until an admin adds a lead. Each lead sends one
+DM. The instant is the UTC date assigned on
 that minister day, stored as ``{day} date`` in ``reference``, plus the slot
 clock. It is not a prep-day offset. One opt-out covers every governor linked
 to that Discord user. Each closed lead is recorded so it is not retried. The
@@ -12,12 +13,13 @@ reconsidered.
 import logging
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 import discord
 from discord.ext import tasks
 
-from .pimp_my_bot import confirm_timeout, safe_edit_message, theme
+from .pimp_my_bot import menu_timeout, safe_edit_message, theme
 
 logger = logging.getLogger("bot")
 
@@ -26,27 +28,25 @@ USERS_PATH = "db/users.sqlite"
 
 MIN_LEAD = 1
 MAX_LEAD = 10080
-DEFAULT_LEAD = 15
 
-BUTTON_LABEL = "Reminder Leads"
-BUTTON_ID = "reminder_leads"
-MENU_SENTENCE = "Add or remove a lead, in minutes, before each slot"
-ADD_LABEL = "Add lead"
-REMOVE_LABEL = "Remove lead"
-MINUTES_LABEL = "Minutes"
-ADD_PLACEHOLDER = f"A whole number from {MIN_LEAD} through {MAX_LEAD}"
-REMOVE_PLACEHOLDER = "A lead that is already listed"
+BUTTON_LABEL = "Slot Reminders"
+MENU_SENTENCE = "Send players a private message before their slot"
+ADD_LABEL = "Add Time"
+REMOVE_LABEL = "Remove Time"
+MINUTES_LABEL = "Minutes before the slot"
+ADD_PLACEHOLDER = f"A whole number from {MIN_LEAD} to {MAX_LEAD}"
+REMOVE_PLACEHOLDER = "One of the times on the list"
 STOP_LABEL = "Stop reminders"
-RESUME_LABEL = "Resume"
+RESUME_LABEL = "Resume reminders"
 STOP_ID = "minister_reminder_stop"
 RESUME_ID = "minister_reminder_resume"
-MEMBER_OFF = "reminders are off"
-LINE_OFF = "reminders off"
-SET_DENIED = "Only global administrators can change reminder leads."
-OPT_DENIED = "Only you can change your reminders."
-DUPLICATE = "That lead is already listed. The list was left as it is."
-MISSING = "That lead is not listed. The list was left as it is."
-REFUSED = "refused"
+ACTIVE_FOOTER = "Press Stop reminders to stop these messages for all your slots."
+STOPPED_FOOTER = "Reminders are off. Press Resume reminders to get them again."
+MEMBER_OFF = "Slot reminders off"
+LINE_OFF = "(reminders off)"
+SET_DENIED = "Only global administrators can change slot reminders."
+DUPLICATE = "That time is already on the list."
+MISSING = "That time isn't on the list."
 SKIP = "skip"
 SENT = "sent"
 CLOSED = "closed"
@@ -114,30 +114,31 @@ def slot_unix(day_unix: int, time_slot: str) -> int:
 
 
 def range_message() -> str:
-    return (
-        f"Enter a whole number from {MIN_LEAD} through {MAX_LEAD}. "
-        "The list was left as it is."
-    )
+    return f"Enter a whole number of minutes from {MIN_LEAD} to {MAX_LEAD}. {MAX_LEAD} minutes is 7 days."
 
 
 def dm_text(day: str, time_slot: str, slot_unix_value: int) -> str:
-    return (
-        f"Your {day} slot is at `{time_slot}` UTC. "
-        f"Your appointment is coming up: <t:{int(slot_unix_value)}:R>"
-    )
+    unix = int(slot_unix_value)
+    return f"Your **{day}** slot starts <t:{unix}:R>, at `{time_slot}` UTC (<t:{unix}:t> your time)."
+
+
+def dm_footer(embed: discord.Embed, stopped: bool) -> discord.Embed:
+    return embed.set_footer(text=STOPPED_FOOTER if stopped else ACTIVE_FOOTER)
+
+
+def dm_embed(day: str, time_slot: str, slot_unix_value: int) -> discord.Embed:
+    embed = discord.Embed(title=f"{theme.bellIcon} Minister Slot Reminder",
+                          description=dm_text(day, time_slot, slot_unix_value), color=theme.emColor1)
+    return dm_footer(embed, False)
 
 
 def closed_message(nickname, fid, day: str, time_slot: str) -> str:
     name = nickname if nickname else str(fid)
-    return f"DMs are closed for {name} ({fid}) on {day} at {time_slot} UTC."
+    return (f"**{name}** ({fid}) has private messages closed, so the reminder for "
+            f"**{day}** at `{time_slot}` UTC wasn't delivered.")
 
 
 def ensure_schema(conn) -> None:
-    """Create the reminder tables. The first creation seeds 15 minutes."""
-    existing = {
-        row[0]
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
     conn.execute(
         """CREATE TABLE IF NOT EXISTS minister_reminder_leads (
             minutes INTEGER PRIMARY KEY
@@ -158,11 +159,6 @@ def ensure_schema(conn) -> None:
             PRIMARY KEY (appointment_type, fid, slot_unix, lead_minutes)
         )"""
     )
-    if "minister_reminder_leads" not in existing:
-        conn.execute(
-            "INSERT INTO minister_reminder_leads (minutes) VALUES (?)",
-            (DEFAULT_LEAD,),
-        )
     conn.commit()
 
 
@@ -227,14 +223,7 @@ def parse_minutes(text: str) -> int:
     return value
 
 
-def set_stopped(conn, discord_id, stopped: bool, actor_id) -> str:
-    """Stop or resume reminders for this Discord user.
-
-    The actor has to be that user. Anyone else, including an admin, is refused
-    and the row stays as it was.
-    """
-    if int(actor_id) != int(discord_id):
-        return REFUSED
+def set_stopped(conn, discord_id, stopped: bool) -> None:
     ensure_schema(conn)
     if stopped:
         conn.execute(
@@ -247,7 +236,6 @@ def set_stopped(conn, discord_id, stopped: bool, actor_id) -> str:
             (int(discord_id),),
         )
     conn.commit()
-    return STOP_LABEL if stopped else RESUME_LABEL
 
 
 def _is_opted_out(conn, discord_id: int) -> bool:
@@ -471,19 +459,6 @@ def _record(conn, item: dict, outcome: str) -> bool:
     return cur.rowcount == 1
 
 
-def _log_channel_id(conn):
-    try:
-        row = conn.execute(
-            "SELECT context_id FROM reference WHERE context=?",
-            ("minister log channel",),
-        ).fetchone()
-    except sqlite3.Error:
-        return None
-    if row is None or row[0] is None:
-        return None
-    return int(row[0])
-
-
 def _owned_fids(svs, users, discord_id: int) -> list[int]:
     candidates = set()
     try:
@@ -535,20 +510,15 @@ def _already_closed(svs, users, discord_id, item: dict) -> bool:
     return row is not None
 
 
-async def _log_closed(bot, svs, person, item: dict) -> None:
+async def _log_closed(bot, person, item: dict) -> None:
+    post = bot.get_cog("MinisterPost")
+    if post is None:
+        return
     nickname = None if person is None else person[1]
-    text = closed_message(nickname, item["fid"], item["day"], item["time"])
-    channel_id = _log_channel_id(svs)
-    if channel_id is None:
-        return
-    channel = bot.get_channel(channel_id)
-    if channel is None:
-        return
-    await channel.send(text)
-
-
-def _closed(exc: BaseException) -> bool:
-    return isinstance(exc, discord.Forbidden)
+    embed = discord.Embed(title=f"{theme.muteIcon} Reminder Not Delivered",
+                          description=closed_message(nickname, item["fid"], item["day"], item["time"]),
+                          color=theme.emColor4)
+    await post.post_log(embed)
 
 
 async def _deliver(bot, svs, users, item: dict, person, opted: set[int]) -> None:
@@ -564,16 +534,16 @@ async def _deliver(bot, svs, users, item: dict, person, opted: set[int]) -> None
         return
     try:
         user = await bot.fetch_user(discord_id)
-        await user.send(
-            dm_text(item["day"], item["time"], item["instant"]),
-            view=dm_view(False),
-        )
-    except discord.HTTPException as exc:
-        if not _closed(exc):
-            raise
-        if _record(svs, item, CLOSED):
-            if not _already_closed(svs, users, discord_id, item):
-                await _log_closed(bot, svs, person, item)
+        await user.send(embed=dm_embed(item["day"], item["time"], item["instant"]), view=dm_view(False))
+    except discord.Forbidden:
+        if _record(svs, item, CLOSED) and not _already_closed(svs, users, discord_id, item):
+            await _log_closed(bot, person, item)
+        return
+    except discord.NotFound:
+        _record(svs, item, SKIP)
+        return
+    except discord.HTTPException as e:
+        logger.warning(f"Minister reminder: could not message {discord_id}, trying again next minute: {e}")
         return
     _record(svs, item, SENT)
 
@@ -622,19 +592,11 @@ async def run_once(bot, *, now=None, svs=None, users=None) -> None:
 
 
 async def _toggle(interaction, stopped: bool) -> None:
-    conn = sqlite3.connect(SVS_PATH, timeout=30.0)
-    try:
-        result = set_stopped(conn, interaction.user.id, stopped, interaction.user.id)
-    finally:
-        conn.close()
-    if result == REFUSED:
-        if not interaction.response.is_done():
-            await interaction.response.send_message(
-                f"{theme.deniedIcon} {OPT_DENIED}",
-                ephemeral=True,
-            )
-        return
-    await interaction.response.edit_message(view=dm_view(stopped))
+    with closing(sqlite3.connect(SVS_PATH, timeout=30.0)) as conn:
+        set_stopped(conn, interaction.user.id, stopped)
+    embeds = getattr(interaction.message, "embeds", None) or []
+    changes = {"embed": dm_footer(embeds[0], stopped)} if embeds else {}
+    await interaction.response.edit_message(view=dm_view(stopped), **changes)
 
 
 class ReminderDmView(discord.ui.View):
@@ -643,12 +605,13 @@ class ReminderDmView(discord.ui.View):
     def __init__(self, stopped: bool):
         super().__init__(timeout=None)
         if stopped:
-            label, custom_id, turn_on = RESUME_LABEL, RESUME_ID, False
+            label, custom_id, turn_on, emoji = RESUME_LABEL, RESUME_ID, False, theme.bellIcon
         else:
-            label, custom_id, turn_on = STOP_LABEL, STOP_ID, True
+            label, custom_id, turn_on, emoji = STOP_LABEL, STOP_ID, True, theme.muteIcon
         button = discord.ui.Button(
             label=label,
             style=discord.ButtonStyle.secondary,
+            emoji=emoji,
             custom_id=custom_id,
         )
 
@@ -663,25 +626,27 @@ def dm_view(stopped: bool) -> ReminderDmView:
     return ReminderDmView(stopped)
 
 
+def leads_status(minutes: list[int]) -> str:
+    if not minutes:
+        return f"{theme.muteIcon} **Off.** Add a time to turn reminders on."
+    shown = ", ".join(f"`{value}`" for value in minutes)
+    return f"{theme.bellIcon} **On.** Minutes before each slot: {shown}"
+
+
 def leads_embed(conn, notice=None) -> discord.Embed:
-    minutes = list_leads(conn)
-    if minutes:
-        shown = ", ".join(f"`{value}`" for value in minutes)
-        current = f"Current leads: {shown}"
-    else:
-        current = "No leads. Nothing is queued until a lead is added."
     lead = f"{theme.verifiedIcon} **{notice}**\n\n" if notice else ""
     return discord.Embed(
-        title=f"{theme.timeIcon} Reminder Leads",
+        title=f"{theme.bellIcon} Slot Reminders",
         description=(
-            f"{lead}{current}\n\n"
-            f"**{ADD_LABEL}** asks for a whole number of minutes from "
-            f"{MIN_LEAD} through {MAX_LEAD}.\n"
-            f"**{REMOVE_LABEL}** asks for a lead that is already listed.\n"
-            "Each lead sends one direct message before the slot.\n"
-            "Removing the last lead queues nothing."
+            f"{lead}Players with a linked Discord account get a private message before their minister slot. "
+            "Each time on the list sends one message, and players can stop them with a button.\n\n"
+            f"{leads_status(list_leads(conn))}\n\n"
+            f"{theme.addIcon} **{ADD_LABEL}**\n"
+            f"└ Add a reminder, in minutes before the slot ({MIN_LEAD} to {MAX_LEAD})\n"
+            f"{theme.minusIcon} **{REMOVE_LABEL}**\n"
+            "└ Remove one of the times on the list"
         ),
-        color=theme.emColor1,
+        color=theme.emColor1 if notice is None else theme.emColor3,
     )
 
 
@@ -700,7 +665,7 @@ async def _allow_leads(cog, interaction) -> bool:
 
 class LeadModal(discord.ui.Modal):
     def __init__(self, cog, adding: bool):
-        super().__init__(title=ADD_LABEL if adding else REMOVE_LABEL)
+        super().__init__(title="Add Reminder Time" if adding else "Remove Reminder Time")
         self.cog = cog
         self.adding = adding
         self.minutes = discord.ui.TextInput(
@@ -725,13 +690,10 @@ class LeadModal(discord.ui.Modal):
             return
         if self.adding:
             error = add_lead(self.cog.svs_conn, minutes)
-            notice = f"Added the {minutes}-minute lead."
+            notice = f"Added a reminder {minutes} minutes before the slot"
         else:
             error = remove_lead(self.cog.svs_conn, minutes)
-            if error is None and not list_leads(self.cog.svs_conn):
-                notice = "Removed the last lead. Nothing is queued."
-            else:
-                notice = f"Removed the {minutes}-minute lead."
+            notice = f"Removed the {minutes}-minute reminder"
         if error is not None:
             await interaction.response.send_message(
                 f"{theme.deniedIcon} {error}",
@@ -746,27 +708,22 @@ class LeadModal(discord.ui.Modal):
 
 class LeadsView(discord.ui.View):
     def __init__(self, cog):
-        super().__init__(timeout=confirm_timeout())
+        super().__init__(timeout=menu_timeout())
         self.cog = cog
 
-    @discord.ui.button(label=ADD_LABEL, style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(label=ADD_LABEL, style=discord.ButtonStyle.secondary, emoji=f"{theme.addIcon}", row=0)
     async def add_lead_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await _allow_leads(self.cog, interaction):
             return
         await interaction.response.send_modal(LeadModal(self.cog, True))
 
-    @discord.ui.button(label=REMOVE_LABEL, style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(label=REMOVE_LABEL, style=discord.ButtonStyle.secondary, emoji=f"{theme.minusIcon}", row=0)
     async def remove_lead_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await _allow_leads(self.cog, interaction):
             return
         await interaction.response.send_modal(LeadModal(self.cog, False))
 
-    @discord.ui.button(
-        label="Back",
-        style=discord.ButtonStyle.primary,
-        emoji=f"{theme.backIcon}",
-        row=1,
-    )
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.primary, emoji=f"{theme.backIcon}", row=0)
     async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.cog.show_settings_menu(interaction)
 

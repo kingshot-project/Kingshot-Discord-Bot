@@ -9,6 +9,7 @@ from typing import NamedTuple
 from discord.utils import escape_markdown
 
 from .alliance_member_edit import is_placeholder_name
+from .minister_reminders import LINE_OFF
 from .notification_event_types import calculate_next_occurrence
 
 logger = logging.getLogger('bot')
@@ -565,14 +566,10 @@ def _slot_line(slot: str, booking: tuple[str | None, str] | None, style: ListSty
                clock: str | None = None, reminders_off: bool = False) -> str:
     shown = clock or f"`{slot}`"
     if booking is None:
-        line = f"{shown} open"
-    else:
-        label, nickname = booking
-        line = f"{shown} " + day_list_text(label, nickname, style or DEFAULT_LIST_STYLE)
-    if reminders_off and booking is not None:
-        from .minister_reminders import LINE_OFF
-        return f"{line} {LINE_OFF}"
-    return line
+        return f"{shown} open"
+    label, nickname = booking
+    line = f"{shown} " + day_list_text(label, nickname, style or DEFAULT_LIST_STYLE)
+    return f"{line} {LINE_OFF}" if reminders_off else line
 
 
 def block_lines(block: list[str], booked: dict[str, tuple[str | None, str]], style: ListStyle | None = None,

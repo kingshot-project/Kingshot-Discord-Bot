@@ -702,7 +702,7 @@ class MemberListView(discord.ui.View):
                 if m.get('discord_id'):
                     row_lines.append(f"     {theme.linkIcon} <@{int(m['discord_id'])}>")
                 if int(m["fid"]) in off_fids:
-                    row_lines.append(f"     {minister_reminders.MEMBER_OFF}")
+                    row_lines.append(f"     {theme.muteIcon} {minister_reminders.MEMBER_OFF}")
                 rows.append("\n".join(row_lines))
             body = "\n".join(rows)
 

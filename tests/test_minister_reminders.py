@@ -23,6 +23,7 @@ NOON = timegm((2026, 12, 5, 12, 0, 0))
 NEXT_UNIX = timegm((2026, 12, 6, 0, 0, 0))
 SLOT = "00:30"
 LOG_ID = 8
+LEAD = 15
 
 
 def _forbidden():
@@ -32,23 +33,29 @@ def _forbidden():
     )
 
 
+def _http_error(error, status):
+    return error(SimpleNamespace(status=status, reason="x"), "x")
+
+
 class _User:
     def __init__(self, fail=False):
         self.fail = fail
         self.sent = []
 
-    async def send(self, content, **kwargs):
-        if self.fail:
+    async def send(self, content=None, **kwargs):
+        if self.fail is True:
             raise _forbidden()
-        self.sent.append({"content": content, "view": kwargs.get("view")})
+        if self.fail:
+            raise self.fail
+        self.sent.append({"content": content, "embed": kwargs.get("embed"), "view": kwargs.get("view")})
 
 
-class _Sink:
+class _LogCog:
     def __init__(self):
         self.sent = []
 
-    async def send(self, content=None, **kwargs):
-        self.sent.append({"content": content, **kwargs})
+    async def post_log(self, embed, user=None, verb=None):
+        self.sent.append(embed)
 
 
 class _Bot:
@@ -56,17 +63,15 @@ class _Bot:
         self.user = user if user is not None else _User()
         self.no_dm = True
         self.fetches = []
-        self.log = _Sink()
+        self.log = _LogCog()
         self._log = log
 
     async def fetch_user(self, user_id):
         self.fetches.append(int(user_id))
         return self.user
 
-    def get_channel(self, channel_id):
-        if int(channel_id) == LOG_ID and self._log:
-            return self.log
-        return None
+    def get_cog(self, name):
+        return self.log if name == "MinisterPost" and self._log else None
 
     async def wait_until_ready(self):
         return None
@@ -106,6 +111,7 @@ def _schema(svs, *, date=UNIX, log=True):
             (f"{DAY} date", date),
         )
     mr.ensure_schema(svs)
+    mr.add_lead(svs, LEAD)
 
 
 def _users():
@@ -183,10 +189,18 @@ def _instant(day_unix=UNIX, time_slot=SLOT):
 
 
 def _sentence(instant, time_slot=SLOT, day=DAY):
-    return (
-        f"Your {day} slot is at `{time_slot}` UTC. "
-        f"Your appointment is coming up: <t:{instant}:R>"
-    )
+    return f"Your **{day}** slot starts <t:{instant}:R>, at `{time_slot}` UTC (<t:{instant}:t> your time)."
+
+
+def _dms(bot):
+    return [item["embed"].description for item in bot.user.sent]
+
+
+def _logged(bot):
+    return [embed.description for embed in bot.log.sent]
+
+
+ANN_CLOSED = "**Ann** (1) has private messages closed, so the reminder for **Construction Day** at `00:30` UTC wasn't delivered."
 
 
 def _sent_rows(svs):
@@ -202,7 +216,7 @@ def _mark(svs, slot_unix, outcome=mr.SENT, fid=1, lead=None):
         """INSERT INTO minister_reminder_sent
            (appointment_type, fid, slot_unix, lead_minutes, outcome)
            VALUES (?, ?, ?, ?, ?)""",
-        (DAY, fid, slot_unix, mr.DEFAULT_LEAD if lead is None else lead, outcome),
+        (DAY, fid, slot_unix, LEAD if lead is None else lead, outcome),
     )
     svs.commit()
 
@@ -230,11 +244,12 @@ class _Response:
         self.done = True
 
 
-def _interaction(user_id=1, guild=None):
+def _interaction(user_id=1, guild=None, message=None):
     response = _Response()
     interaction = SimpleNamespace(
         user=SimpleNamespace(id=user_id),
         guild=guild,
+        message=message,
         response=response,
     )
     return interaction, response
@@ -268,23 +283,23 @@ def test_a_due_lead_sends_the_relative_timestamp_once_and_ignores_no_dm():
     svs.execute("UPDATE appointments SET time=? WHERE fid=1", (_book_time,))
     svs.commit()
     instant = _instant(time_slot=_book_time)
-    now = instant - mr.DEFAULT_LEAD * 60
+    now = instant - LEAD * 60
     asyncio.run(mr.run_once(bot, now=now, svs=svs, users=users))
 
     sentence = _sentence(instant, _book_time)
     assert bot.no_dm is True
-    assert [item["content"] for item in bot.user.sent] == [sentence]
+    assert _dms(bot) == [sentence]
     assert bot.fetches == [100]
     view = bot.user.sent[0]["view"]
     assert view.timeout is None
     assert view.children[0].label == "Stop reminders"
     assert view.children[0].custom_id == mr.STOP_ID
     assert view.children[0].style == discord.ButtonStyle.secondary
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SENT)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT)]
     assert bot.log.sent == []
 
     asyncio.run(mr.run_once(bot, now=now, svs=svs, users=users))
-    assert [item["content"] for item in bot.user.sent] == [sentence]
+    assert _dms(bot) == [sentence]
     assert bot.fetches == [100]
 
 
@@ -293,7 +308,7 @@ def test_users_discord_id_is_used_when_the_player_row_has_none():
     instant = _instant()
     asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
     assert bot.fetches == [100]
-    assert [item["content"] for item in bot.user.sent] == [_sentence(instant)]
+    assert _dms(bot) == [_sentence(instant)]
 
 
 def test_a_late_lead_still_sends_when_the_slot_has_not_started():
@@ -301,8 +316,8 @@ def test_a_late_lead_still_sends_when_the_slot_has_not_started():
     instant = _instant(time_slot="14:00")
     asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
     asyncio.run(mr.run_once(bot, now=instant - 30, svs=svs, users=users))
-    assert [item["content"] for item in bot.user.sent] == [_sentence(instant, "14:00")]
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SENT)]
+    assert _dms(bot) == [_sentence(instant, "14:00")]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT)]
 
 
 def test_a_started_slot_is_a_skip():
@@ -312,7 +327,7 @@ def test_a_started_slot_is_a_skip():
     assert bot.user.sent == []
     assert bot.fetches == []
     assert bot.log.sent == []
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SKIP)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SKIP)]
 
 
 def test_no_assigned_date_sends_nothing():
@@ -331,7 +346,7 @@ def test_no_discord_user_from_link_owner_skips():
     assert bot.user.sent == []
     assert bot.fetches == []
     assert bot.log.sent == []
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SKIP)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SKIP)]
 
 
 def test_a_stored_date_before_today_drops_the_marker_and_sends_nothing():
@@ -353,7 +368,7 @@ def test_an_earlier_slot_today_keeps_its_marker_and_does_not_send_again():
     _mark(svs, instant)
     asyncio.run(mr.run_once(bot, now=NOON, svs=svs, users=users))
     asyncio.run(mr.run_once(bot, now=NOON, svs=svs, users=users))
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SENT)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT)]
     assert bot.user.sent == []
     assert bot.fetches == []
     assert bot.log.sent == []
@@ -365,7 +380,7 @@ def test_a_slot_at_todays_midnight_is_kept():
     assert instant == UNIX == mr._utc_midnight(NOON)
     _mark(svs, instant)
     asyncio.run(mr.run_once(bot, now=NOON, svs=svs, users=users))
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.SENT)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT)]
     assert bot.user.sent == []
     assert bot.fetches == []
 
@@ -383,8 +398,8 @@ def test_changing_the_date_or_the_slot_drops_the_old_marker():
     svs.commit()
     new_instant = _instant(NEXT_UNIX)
     asyncio.run(mr.run_once(bot, now=new_instant - 60, svs=svs, users=users))
-    assert (DAY, 1, instant, mr.DEFAULT_LEAD, mr.SENT) not in _sent_rows(svs)
-    assert (DAY, 1, new_instant, mr.DEFAULT_LEAD, mr.SENT) in _sent_rows(svs)
+    assert (DAY, 1, instant, LEAD, mr.SENT) not in _sent_rows(svs)
+    assert (DAY, 1, new_instant, LEAD, mr.SENT) in _sent_rows(svs)
     assert len(bot.user.sent) == 2
 
     svs.execute("UPDATE appointments SET time=? WHERE fid=1", ("02:00",))
@@ -392,8 +407,8 @@ def test_changing_the_date_or_the_slot_drops_the_old_marker():
     moved = _instant(NEXT_UNIX, "02:00")
     asyncio.run(mr.run_once(bot, now=moved - 60, svs=svs, users=users))
     rows = _sent_rows(svs)
-    assert (DAY, 1, new_instant, mr.DEFAULT_LEAD, mr.SENT) not in rows
-    assert (DAY, 1, moved, mr.DEFAULT_LEAD, mr.SENT) in rows
+    assert (DAY, 1, new_instant, LEAD, mr.SENT) not in rows
+    assert (DAY, 1, moved, LEAD, mr.SENT) in rows
     assert len(bot.user.sent) == 3
     asyncio.run(mr.run_once(bot, now=moved - 60, svs=svs, users=users))
     assert len(bot.user.sent) == 3
@@ -406,11 +421,9 @@ def test_a_closed_dm_is_logged_once_for_the_user_day_and_slot():
     asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
     asyncio.run(mr.run_once(bot, now=instant - 30, svs=svs, users=users))
     assert bot.user.sent == []
-    assert [item["content"] for item in bot.log.sent] == [
-        "DMs are closed for Ann (1) on Construction Day at 00:30 UTC."
-    ]
+    assert _logged(bot) == [ANN_CLOSED]
     assert _sent_rows(svs) == [
-        (DAY, 1, instant, mr.DEFAULT_LEAD, mr.CLOSED),
+        (DAY, 1, instant, LEAD, mr.CLOSED),
         (DAY, 1, instant, 60, mr.CLOSED),
     ]
 
@@ -421,12 +434,10 @@ def test_two_governors_of_one_user_on_the_same_slot_log_once():
     _book(svs, 2, SLOT)
     instant = _instant()
     asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
-    assert [item["content"] for item in bot.log.sent] == [
-        "DMs are closed for Ann (1) on Construction Day at 00:30 UTC."
-    ]
+    assert _logged(bot) == [ANN_CLOSED]
     assert _sent_rows(svs) == [
-        (DAY, 1, instant, mr.DEFAULT_LEAD, mr.CLOSED),
-        (DAY, 2, instant, mr.DEFAULT_LEAD, mr.CLOSED),
+        (DAY, 1, instant, LEAD, mr.CLOSED),
+        (DAY, 2, instant, LEAD, mr.CLOSED),
     ]
 
 
@@ -437,7 +448,7 @@ def test_a_missing_log_channel_still_keeps_the_failure_row():
     asyncio.run(mr.run_once(bot, now=instant - 30, svs=svs, users=users))
     assert bot.log.sent == []
     assert bot.user.sent == []
-    assert _sent_rows(svs) == [(DAY, 1, instant, mr.DEFAULT_LEAD, mr.CLOSED)]
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.CLOSED)]
 
 
 def test_opt_out_skips_every_governor_with_no_log_line(tmp_path, monkeypatch):
@@ -465,7 +476,7 @@ def test_opt_out_skips_every_governor_with_no_log_line(tmp_path, monkeypatch):
     _person(users, 3, "Cal", 200)
     _book(svs, 1, "14:00")
     _book(svs, 2, "14:30")
-    assert mr.set_stopped(svs, 100, True, 100) == mr.STOP_LABEL
+    mr.set_stopped(svs, 100, True)
 
     bot = _Bot()
     ann_at = _instant(time_slot="14:00")
@@ -491,9 +502,9 @@ def test_opt_out_skips_every_governor_with_no_log_line(tmp_path, monkeypatch):
     ann = text.split("**Bea**")[0]
     bea = text.split("**Bea**", 1)[1].split("**Cal**")[0]
     cal = text.split("**Cal**", 1)[1]
-    assert "reminders are off" in ann
-    assert "reminders are off" in bea
-    assert "reminders are off" not in cal
+    assert mr.MEMBER_OFF in ann
+    assert mr.MEMBER_OFF in bea
+    assert mr.MEMBER_OFF not in cal
 
     alliance = sqlite3.connect("db/alliance.sqlite")
     alliance.execute("CREATE TABLE alliance_list (alliance_id INTEGER PRIMARY KEY, name TEXT)")
@@ -507,23 +518,39 @@ def test_opt_out_skips_every_governor_with_no_log_line(tmp_path, monkeypatch):
     lines = [line for field in embed.fields for line in field.value.splitlines()]
     ann_line = next(line for line in lines if "14:00" in line)
     bea_line = next(line for line in lines if "14:30" in line)
-    assert ann_line.endswith(" reminders off")
-    assert bea_line.endswith(" reminders off")
-    assert "`14:00`" in ann_line and ann_line.index("`14:00`") < ann_line.index(" reminders off")
+    assert ann_line.endswith(f" {mr.LINE_OFF}")
+    assert bea_line.endswith(f" {mr.LINE_OFF}")
+    assert "`14:00`" in ann_line and ann_line.index("`14:00`") < ann_line.index(mr.LINE_OFF)
     open_lines = [line for line in lines if line.endswith(" open")]
     assert open_lines
-    assert all("reminders off" not in line for line in open_lines)
+    assert all(mr.LINE_OFF not in line for line in open_lines)
+
+
+def _leads_db(*leads):
+    svs = sqlite3.connect(":memory:")
+    svs.execute("CREATE TABLE reference (context TEXT PRIMARY KEY, context_id INTEGER)")
+    mr.ensure_schema(svs)
+    for minutes in leads:
+        mr.add_lead(svs, minutes)
+    return svs
+
+
+def test_reminders_start_off():
+    svs = sqlite3.connect(":memory:")
+    mr.ensure_schema(svs)
+    mr.ensure_schema(svs)
+    assert mr.list_leads(svs) == []
+    assert "**Off.**" in mr.leads_embed(svs).description
 
 
 def test_bad_lead_edits_leave_the_list():
-    svs = sqlite3.connect(":memory:")
-    svs.execute("CREATE TABLE reference (context TEXT PRIMARY KEY, context_id INTEGER)")
+    svs = _leads_db(LEAD)
     before = mr.list_leads(svs)
-    assert before == [mr.DEFAULT_LEAD]
+    assert before == [LEAD]
 
     assert mr.add_lead(svs, 0) == mr.range_message()
     assert mr.add_lead(svs, mr.MAX_LEAD + 1) == mr.range_message()
-    assert mr.add_lead(svs, mr.DEFAULT_LEAD) == mr.DUPLICATE
+    assert mr.add_lead(svs, LEAD) == mr.DUPLICATE
     assert mr.remove_lead(svs, 60) == mr.MISSING
     assert mr.list_leads(svs) == before
 
@@ -546,80 +573,104 @@ def test_bad_lead_edits_leave_the_list():
     assert mr.list_leads(svs) == before
 
 
-def test_only_that_discord_user_can_change_reminders(tmp_path, monkeypatch):
+def test_stop_and_resume_update_the_reminder_in_place(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "db").mkdir()
     svs = sqlite3.connect("db/svs.sqlite")
     mr.ensure_schema(svs)
-    assert mr.set_stopped(svs, 100, True, 7) == mr.REFUSED
-    assert svs.execute("SELECT discord_id FROM minister_reminder_opt_out").fetchall() == []
+    message = SimpleNamespace(embeds=[mr.dm_embed(DAY, SLOT, UNIX)])
+    assert message.embeds[0].footer.text == mr.ACTIVE_FOOTER
 
-    view = mr.dm_view(False)
-    interaction, state = _interaction(100)
-    asyncio.run(view.children[0].callback(interaction))
-    assert state.edited[0]["view"].children[0].label == "Resume"
+    interaction, state = _interaction(100, message=message)
+    asyncio.run(mr.dm_view(False).children[0].callback(interaction))
+    assert state.edited[0]["view"].children[0].label == mr.RESUME_LABEL
     assert state.edited[0]["view"].children[0].custom_id == mr.RESUME_ID
+    assert state.edited[0]["embed"].footer.text == mr.STOPPED_FOOTER
     assert svs.execute("SELECT discord_id FROM minister_reminder_opt_out").fetchall() == [(100,)]
 
-    assert mr.set_stopped(svs, 100, False, 7) == mr.REFUSED
-    assert svs.execute("SELECT discord_id FROM minister_reminder_opt_out").fetchall() == [(100,)]
-
-    def refuse(conn, discord_id, stopped, actor_id):
-        return mr.REFUSED
-
-    monkeypatch.setattr(mr, "set_stopped", refuse)
-    interaction, state = _interaction(7)
+    interaction, state = _interaction(100, message=message)
     asyncio.run(mr.dm_view(True).children[0].callback(interaction))
-    assert state.sent[0]["content"] == f"{theme.deniedIcon} {mr.OPT_DENIED}"
-    assert state.sent[0]["ephemeral"] is True
+    assert state.edited[0]["view"].children[0].label == mr.STOP_LABEL
+    assert state.edited[0]["embed"].footer.text == mr.ACTIVE_FOOTER
+    assert svs.execute("SELECT discord_id FROM minister_reminder_opt_out").fetchall() == []
+    svs.close()
 
 
-def test_reminder_leads_sits_beside_time_slot_mode(monkeypatch):
+def test_an_unknown_discord_user_is_a_skip():
+    svs, users, bot = _world(fail=_http_error(discord.NotFound, 404))
+    instant = _instant()
+    asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SKIP)]
+    assert bot.log.sent == []
+
+
+def test_a_discord_outage_retries_next_minute_and_does_not_stop_the_run():
+    svs, users, bot = _world(fail=_http_error(discord.HTTPException, 503))
+    _person(users, 2, "Bea", 200)
+    _book(svs, 2, SLOT)
+
+    class Split(_Bot):
+        async def fetch_user(self, user_id):
+            self.fetches.append(int(user_id))
+            return self.user if int(user_id) == 100 else self.healthy
+
+    bot = Split(bot.user)
+    bot.healthy = _User()
+    instant = _instant()
+    asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
+    assert _sent_rows(svs) == [(DAY, 2, instant, LEAD, mr.SENT)]
+    assert len(bot.healthy.sent) == 1
+
+    bot.user.fail = False
+    asyncio.run(mr.run_once(bot, now=instant - 30, svs=svs, users=users))
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT), (DAY, 2, instant, LEAD, mr.SENT)]
+
+
+def test_slot_reminders_sits_beside_time_slot_mode(monkeypatch):
     async def guide():
         return "Set booked ministers' names by hand"
 
     monkeypatch.setattr(mm, "update_names_guide", guide)
-    svs = sqlite3.connect(":memory:")
-    svs.execute("CREATE TABLE reference (context TEXT PRIMARY KEY, context_id INTEGER)")
+    svs = _leads_db(LEAD)
     cog = _Cog(svs, True)
     view = mm.MinisterSettingsView(None, cog, True)
     row = [child for child in view.children if child.row == 1]
     slot = next(child for child in row if child.label == "Time Slot Mode")
-    leads = next(child for child in row if child.label == "Reminder Leads")
-    signups = next(child for child in row if child.label == "Sign-ups")
-    assert slot.row == leads.row == 1
-    assert view.children.index(slot) < view.children.index(leads) < view.children.index(signups)
-    assert leads.style == slot.style
-    assert leads.emoji == slot.emoji
-    assert leads.disabled is False
-    assert leads.custom_id == mr.BUTTON_ID
+    reminders = next(child for child in row if child.label == mr.BUTTON_LABEL)
+    assert view.children.index(slot) < view.children.index(reminders)
+    assert reminders.style == slot.style
+    assert str(reminders.emoji) == theme.bellIcon
+    assert reminders.disabled is False
 
     text = asyncio.run(mm.minister_settings_embed()).description
     assert mr.MENU_SENTENCE in text
-    assert text.index("**Time Slot Mode**") < text.index("**Reminder Leads**")
-    assert text.index("**Reminder Leads**") < text.index("**Sign-ups**")
+    assert text.index("**Time Slot Mode**") < text.index(f"**{mr.BUTTON_LABEL}**")
+    assert text.index(f"**{mr.BUTTON_LABEL}**") < text.index("**Sign-ups**")
 
     interaction, response = _interaction()
-    asyncio.run(leads.callback(interaction))
-    labels = [child.label for child in response.edited[0]["view"].children]
-    assert "Add lead" in labels and "Remove lead" in labels
-    assert f"`{mr.DEFAULT_LEAD}`" in response.edited[0]["embed"].description
-    assert mr.list_leads(svs) == [mr.DEFAULT_LEAD]
+    asyncio.run(reminders.callback(interaction))
+    edited = response.edited[0]
+    labels = [child.label for child in edited["view"].children]
+    assert labels == [mr.ADD_LABEL, mr.REMOVE_LABEL, "Back"]
+    assert {child.row for child in edited["view"].children} == {0}
+    positions = [edited["embed"].description.index(f"**{label}**") for label in labels[:2]]
+    assert positions == sorted(positions)
+    assert f"`{LEAD}`" in edited["embed"].description
+    assert mr.list_leads(svs) == [LEAD]
 
 
-def test_someone_who_is_not_a_global_admin_cannot_change_reminder_leads():
-    svs = sqlite3.connect(":memory:")
-    svs.execute("CREATE TABLE reference (context TEXT PRIMARY KEY, context_id INTEGER)")
+def test_someone_who_is_not_a_global_admin_cannot_change_slot_reminders():
+    svs = _leads_db(LEAD)
     cog = _Cog(svs, False)
     view = mm.MinisterSettingsView(None, cog, False)
-    leads = next(child for child in view.children if child.label == "Reminder Leads")
-    assert leads.disabled is True
+    reminders = next(child for child in view.children if child.label == mr.BUTTON_LABEL)
+    assert reminders.disabled is True
     interaction, response = _interaction()
-    asyncio.run(leads.callback(interaction))
+    asyncio.run(reminders.callback(interaction))
     assert response.sent[0]["content"] == f"{theme.deniedIcon} {mr.SET_DENIED}"
     assert response.sent[0]["ephemeral"] is True
     assert response.edited == []
-    assert mr.list_leads(svs) == [mr.DEFAULT_LEAD]
+    assert mr.list_leads(svs) == [LEAD]
 
 
 def test_startup_registers_the_stop_and_resume_views(tmp_path, monkeypatch):
@@ -658,7 +709,7 @@ def test_startup_registers_the_stop_and_resume_views(tmp_path, monkeypatch):
 
 def test_removing_the_last_lead_queues_nothing():
     svs, users, bot = _world()
-    assert mr.remove_lead(svs, mr.DEFAULT_LEAD) is None
+    assert mr.remove_lead(svs, LEAD) is None
     assert mr.list_leads(svs) == []
     asyncio.run(mr.run_once(bot, now=_instant() - 60, svs=svs, users=users))
     assert bot.user.sent == []

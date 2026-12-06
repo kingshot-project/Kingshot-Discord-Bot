@@ -238,6 +238,7 @@ async def test_attendance_upload_panel_follows_editors_setting(sim):
 
 API_KEY = "Bearer test-key"
 SYNC_SETUP_BUTTONS = {"Auto Sync: Off", "Sync Now", "Sync Alliance", "Test"}
+ROSTER_HITS = []
 
 
 @pytest_asyncio.fixture
@@ -255,7 +256,16 @@ async def fake_api():
         return web.json_response({"player": {"nick_name": f"Synced{fid[-3:]}", "town_center_level": 30,
                                              "power": 12345678, "kid": 456 if fid.endswith("3") else 1}})
 
+    async def roster(request):
+        ROSTER_HITS.append(request.path)
+        if request.headers.get("Authorization") != API_KEY:
+            return web.json_response({"ok": False}, status=401)
+        return web.json_response({"members": [{"id": 10001, "nick_name": "Roster001"},
+                                              {"id": "10002", "nick_name": "Roster002"}]})
+
+    ROSTER_HITS.clear()
     app = web.Application()
+    app.router.add_get("/v1/alliances/{kingdom}/{tag}", roster)
     app.router.add_get("/v1/players/{fid}", player)
     server = TestServer(app, host="127.0.0.1")
     await server.start_server()
@@ -1084,3 +1094,38 @@ async def test_minister_event_archive_saves_then_clears(sim):
     assert not cleared.raised and not cleared.logged, (cleared.raised, cleared.logged)
     with closing(sqlite3.connect("db/svs.sqlite")) as db:
         assert db.execute("SELECT COUNT(*) FROM appointments").fetchone()[0] == 0
+
+
+async def test_roster_sync_reads_the_alliance_in_one_request(sim, fake_api):
+    hub = await _set_up(sim, await _player_sync(sim), fake_api)
+    with closing(sqlite3.connect("db/alliance.sqlite")) as db, db:
+        db.execute("UPDATE alliance_list SET kid = 1 WHERE alliance_id = ?", (ALLIANCE_ID,))
+    roster = await sim.click(sim.current(hub), "Roster")
+    assert not roster.problems() and title(roster.screen[0]).endswith("Roster")
+    screen = roster.screen[0]
+    shown = await sim.click(sim.current(screen), "Roster Paths")
+    saved = await sim.submit_modal(shown, {"Roster path ({kingdom} and {tag})": "/v1/alliances/{kingdom}/{tag}",
+                                           "Member list path": "members", "Player ID path (inside each member)": "id"})
+    assert not saved.problems(), saved.problems()
+    shown = await sim.select(sim.current(screen), "Choose a member field to edit", "Name")
+    saved = await sim.submit_modal(shown, {"Name path (leave empty to skip)": "nick_name"})
+    assert not saved.problems(), saved.problems()
+    shown = await sim.select(sim.current(screen), "Choose an alliance to set its tag", "Test Alliance")
+    saved = await sim.submit_modal(shown, {"Alliance tag, as shown in the game": "TA"})
+    assert not saved.problems(), saved.problems()
+    text = _description(sim.current(screen))
+    assert "**Setup:** Ready" in text and "**Test Alliance:** `TA` in Kingdom 1" in text
+    back = await sim.click(sim.current(screen), "Back")
+    assert "**Roster:** On for 1 alliance" in _description(back.screen[0])
+
+    from cogs import alliance_api_sync as sync
+    sync.set_sync_channel(ALLIANCE_ID, sim.channel.id)
+    picker = await sim.click(sim.current(hub), "Sync Alliance")
+    await sim.select(picker.screen[0], "Pick an alliance to sync now", "Test Alliance")
+    post = await _wait_for_sync_results(sim, "Player Sync: Test Alliance")
+    assert post is not None, "the sync didn't finish within 30 seconds"
+    assert _description(post).startswith("Checked `3` of 3 members.")
+    assert ROSTER_HITS == ["/v1/alliances/1/TA"]
+    with closing(sqlite3.connect("db/users.sqlite")) as db:
+        names = dict(db.execute("SELECT fid, nickname FROM users").fetchall())
+    assert names[10001] == "Roster001" and names[10002] == "Roster002" and names[10003] == "Synced003"

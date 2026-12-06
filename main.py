@@ -1479,6 +1479,9 @@ if __name__ == "__main__":
                 ("kingdom_scan_done_at",    "TEXT"),
                 ("avatar_url",              "TEXT"),
                 ("api_synced_at",           "TEXT"),
+                ("infantry_tier",           "INTEGER"),
+                ("cavalry_tier",            "INTEGER"),
+                ("archer_tier",             "INTEGER"),
             ]
             for _col, _typ in _users_columns_to_add:
                 try:

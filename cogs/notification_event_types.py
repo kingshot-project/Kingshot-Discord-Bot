@@ -176,7 +176,7 @@ EVENT_CONFIG = {
         "image_url": "",
         "thumbnail_url": "https://i.imgur.com/P4MLrJF.png",
     },
-    "Caesares Fury": {
+    "Cesares Fury": {
         "emoji": "⚡",
         "duration_minutes": 60,  # Each boss session ~1 hour
         "schedule_type": "global_3weekly_multiday",
@@ -397,7 +397,7 @@ def calculate_next_occurrence(event_type: str, from_date: Optional[datetime] = N
 
         return next_occurrence
 
-    # 3-weekly events (Caesares Fury)
+    # 3-weekly events (Cesares Fury)
     if schedule_type == "global_3weekly_multiday":
         reference = _reference_dt(config, event_type, guild_id)
 

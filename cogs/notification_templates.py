@@ -188,7 +188,8 @@ class NotificationTemplates(commands.Cog):
         """Sync non-customized templates with latest values from notification_event_types.py"""
         # First, handle any renamed events (old_name -> new_name)
         renamed_events = {
-            "Caesares Fury Bosses": "Caesares Fury",
+            "Caesares Fury Bosses": "Cesares Fury",
+            "Caesares Fury": "Cesares Fury",
         }
         for old_name, new_name in renamed_events.items():
             # Update templates table

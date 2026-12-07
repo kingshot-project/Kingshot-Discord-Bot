@@ -353,6 +353,36 @@ class NotificationSystem(commands.Cog):
         self.conn.commit()
         self._apply_instance_descriptions()
         self._realign_biweekly_cycle()
+        self._respell_cesares_fury()
+
+    def _respell_cesares_fury(self):
+        """One-time repair moving stored rows from the old "Caesares Fury" spelling."""
+        old, new = "Caesares Fury", "Cesares Fury"
+        self.cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notification_repairs (
+                name TEXT PRIMARY KEY,
+                applied_at TEXT
+            )
+        """)
+        if self.cursor.execute("SELECT 1 FROM notification_repairs WHERE name = ?",
+                               ("cesares_fury_spelling",)).fetchone():
+            return
+
+        tables = {row[0] for row in self.cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table in ("bear_notifications", "event_reference_overrides", "wizard_notifications"):
+            if table in tables:
+                self.cursor.execute(f"UPDATE {table} SET event_type = ? WHERE event_type = ?", (new, old))
+        self.cursor.execute(
+            "UPDATE bear_notifications SET description = REPLACE(description, ?, ?)", (old, new))
+        for column in ("title", "description", "footer", "author", "mention_message"):
+            self.cursor.execute(
+                f"UPDATE bear_notification_embeds SET {column} = REPLACE({column}, ?, ?)", (old, new))
+
+        self.cursor.execute(
+            "INSERT INTO notification_repairs (name, applied_at) VALUES (?, ?)",
+            ("cesares_fury_spelling", datetime.now().isoformat(timespec="seconds")))
+        self.conn.commit()
 
     def _realign_biweekly_cycle(self):
         """One-time repair for 2-weekly events that shipped configured as 4-weekly."""

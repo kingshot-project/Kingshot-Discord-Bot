@@ -90,7 +90,7 @@ class NotificationWizard(commands.Cog):
                 "**The events you can configure include:**\n"
                 "• Bear Trap (Trap 1 & 2)\n"
                 "• Viking Vengeance\n"
-                "• Caesares Fury\n"
+                "• Cesares Fury\n"
                 "• Swordland Showdown\n"
                 "• Tri-Alliance Clash\n"
                 "• Fortress Battle\n"
@@ -187,7 +187,7 @@ class WizardSession:
             "Eternity's Reach": self.frostfire_data,
             "Castle Battle": self.sunfire_data,
             "KvK": self.svs_data,
-            "Caesares Fury": self.mercenary_bosses_data,
+            "Cesares Fury": self.mercenary_bosses_data,
             "Daily Reset": self.daily_reset_data
         }
         return mapping.get(event_type, {})
@@ -338,7 +338,7 @@ class WizardSession:
                     "phase": notif.get("instance_identifier")
                 })
 
-        elif event_type == "Caesares Fury":
+        elif event_type == "Cesares Fury":
             if "bosses" not in self.mercenary_bosses_data:
                 self.mercenary_bosses_data["bosses"] = []
             for notif in notifications:
@@ -977,7 +977,7 @@ class EventSelectionHubView(discord.ui.View):
         self.event_types = [
             "Bear Trap",
             "Viking Vengeance",
-            "Caesares Fury",
+            "Cesares Fury",
             "Swordland Showdown",
             "Tri-Alliance Clash",
             "Fortress Battle",
@@ -1122,7 +1122,7 @@ class EventConfigRouter:
             "Eternity's Reach": EternitysReachConfigView(self.cog, self.session, self.hub_view),
             "Castle Battle": SunfireConfigView(self.cog, self.session, self.hub_view),
             "KvK": KvKConfigView(self.cog, self.session, self.hub_view),
-            "Caesares Fury": CaesaresFuryConfigView(self.cog, self.session, self.hub_view),
+            "Cesares Fury": CesaresFuryConfigView(self.cog, self.session, self.hub_view),
             "Daily Reset": DailyResetConfigView(self.cog, self.session, self.hub_view)
         }
 
@@ -1871,8 +1871,8 @@ class KvKConfigView(PhaseToggleConfigView):
         ]
         super().__init__(cog, session, hub_view, "KvK", "svs_data", phases)
 
-class CaesaresFuryConfigView(discord.ui.View):
-    """Configuration for Caesares Fury (up to 5 instances during 3-day window)"""
+class CesaresFuryConfigView(discord.ui.View):
+    """Configuration for Cesares Fury (up to 5 instances during 3-day window)"""
     def __init__(self, cog: NotificationWizard, session: WizardSession, hub_view: EventSelectionHubView):
         super().__init__(timeout=menu_timeout())
         self.cog = cog
@@ -1891,10 +1891,10 @@ class CaesaresFuryConfigView(discord.ui.View):
                 })
 
     async def show(self, interaction: discord.Interaction):
-        """Show Caesares Fury configuration"""
-        icon = get_event_icon("Caesares Fury")
-        config = get_event_config("Caesares Fury")
-        next_date = calculate_next_occurrence("Caesares Fury", guild_id=self.session.guild_id)
+        """Show Cesares Fury configuration"""
+        icon = get_event_icon("Cesares Fury")
+        config = get_event_config("Cesares Fury")
+        next_date = calculate_next_occurrence("Cesares Fury", guild_id=self.session.guild_id)
 
         # Calculate the 3-day window
         window_text = "N/A"
@@ -1913,12 +1913,12 @@ class CaesaresFuryConfigView(discord.ui.View):
             boss_list = "*No bosses scheduled yet*"
 
         embed = discord.Embed(
-            title=f"{icon} Configure Caesares Fury",
+            title=f"{icon} Configure Cesares Fury",
             description=(
-                f"Caesares Fury occur **every 3 weeks during a 3-day window**.\n\n"
+                f"Cesares Fury occur **every 3 weeks during a 3-day window**.\n\n"
                 f"**Next Event Window:** {window_text}\n"
                 f"**Duration:** 3 consecutive days\n\n"
-                f"You can schedule **up to 5 Caesares Fury bosses** at any time during the 3-day window.\n"
+                f"You can schedule **up to 5 Cesares Fury bosses** at any time during the 3-day window.\n"
                 f"Some alliances run several bosses early, others spread them out. It's up to you!\n\n"
                 f"**Scheduled Bosses ({len(self.boss_times)}/5):**\n{boss_list}"
             ),
@@ -1999,12 +1999,12 @@ class CaesaresFuryConfigView(discord.ui.View):
 
     async def configure_all_bosses(self, interaction: discord.Interaction):
         """Show modal to configure all 5 bosses at once"""
-        modal = CaesaresFuryAllBossesModal(self)
+        modal = CesaresFuryAllBossesModal(self)
         await interaction.response.send_modal(modal)
 
     async def add_boss(self, interaction: discord.Interaction):
         """Show modal to add a single boss time"""
-        modal = CaesaresFuryBossTimeModal(self)
+        modal = CesaresFuryBossTimeModal(self)
         await interaction.response.send_modal(modal)
 
     async def remove_last_boss(self, interaction: discord.Interaction):
@@ -2035,11 +2035,11 @@ class CaesaresFuryConfigView(discord.ui.View):
             "bosses": self.boss_times  # List of {day, hour, minute}
         }
         # Mark as configured and return to hub
-        self.session.mark_event_configured("Caesares Fury")
+        self.session.mark_event_configured("Cesares Fury")
         await self.hub_view.show(interaction)
 
-class CaesaresFuryBossTimeModal(discord.ui.Modal, title="Add Caesares Fury Boss"):
-    def __init__(self, config_view: 'CaesaresFuryConfigView'):
+class CesaresFuryBossTimeModal(discord.ui.Modal, title="Add Cesares Fury Boss"):
+    def __init__(self, config_view: 'CesaresFuryConfigView'):
         super().__init__()
         self.config_view = config_view
 
@@ -2109,8 +2109,8 @@ class CaesaresFuryBossTimeModal(discord.ui.Modal, title="Add Caesares Fury Boss"
                 ephemeral=True
             )
 
-class CaesaresFuryAllBossesModal(discord.ui.Modal, title="All Bosses At Once"):
-    def __init__(self, config_view: 'CaesaresFuryConfigView'):
+class CesaresFuryAllBossesModal(discord.ui.Modal, title="All Bosses At Once"):
+    def __init__(self, config_view: 'CesaresFuryConfigView'):
         super().__init__()
         self.config_view = config_view
 
@@ -2319,7 +2319,7 @@ class WizardPreviewView(discord.ui.View):
                         value=f"└ Times: {times_list}",
                         inline=False
                     )
-            elif event == "Caesares Fury" and data:
+            elif event == "Cesares Fury" and data:
                 bosses = data.get("bosses", [])
                 if bosses:
                     boss_lines = []
@@ -2400,8 +2400,8 @@ class WizardPreviewView(discord.ui.View):
                 return f"{hour:02d}:{minute:02d}"
             return instance_id
 
-        # Caesares Fury: boss_0 -> "Boss 1"
-        if event_name == "Caesares Fury" and instance_id.startswith("boss_"):
+        # Cesares Fury: boss_0 -> "Boss 1"
+        if event_name == "Cesares Fury" and instance_id.startswith("boss_"):
             try:
                 idx = int(instance_id.split("_")[1])
                 return f"Boss {idx + 1}"
@@ -2820,7 +2820,7 @@ class WizardPreviewView(discord.ui.View):
                             display = self._get_instance_display_name(event_name, old_phase, notif.get("hour"), notif.get("minute"))
                             event_changes.setdefault(event_name, []).append((display, "disabled"))
 
-                elif event_name == "Caesares Fury":
+                elif event_name == "Cesares Fury":
                     # Boss times across 3-day window (repeats every 3 weeks)
                     repeat_minutes = 21 * 24 * 60
                     bosses = event_data.get("bosses", [])

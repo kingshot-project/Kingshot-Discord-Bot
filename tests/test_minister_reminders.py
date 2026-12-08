@@ -1,11 +1,16 @@
 """Reminder leads, opt-out, and a closed DM.
 
-The slot instant is the UTC date stored on that minister day. A marker from
-before today's UTC midnight is dropped and not written back.
+The slot instant is the UTC date of the prep day chosen for that minister day
+in the current KvK cycle. A marker from before today's UTC midnight is dropped
+and not written back.
 """
 import asyncio
+import os
 import sqlite3
+import subprocess
+import sys
 from calendar import timegm
+from pathlib import Path
 from types import SimpleNamespace
 
 import discord
@@ -14,14 +19,19 @@ import cogs.alliance_member_operations as amo
 import cogs.minister_menu as mm
 import cogs.minister_post as mp
 import cogs.minister_reminders as mr
-from cogs.minister_signup import ensure_signup_schema, scope_minister_tables
+import cogs.minister_signup as ms
+from cogs.minister_signup import ensure_signup_schema, scope_minister_tables, set_day_number
 from cogs.pimp_my_bot import theme
 
 DAY = "Construction Day"
-UNIX = timegm((2026, 12, 5, 0, 0, 0))
-YESTERDAY = timegm((2026, 12, 4, 0, 0, 0))
-NOON = timegm((2026, 12, 5, 12, 0, 0))
-NEXT_UNIX = timegm((2026, 12, 6, 0, 0, 0))
+# Anchored to KvK Battle Saturday 2026-12-05: Prep Days 3/4/5 are Dec 2/3/4.
+PREV_PREP_DAY = 3
+PREP_DAY = 4
+NEXT_PREP_DAY = 5
+YESTERDAY = timegm((2026, 12, 2, 0, 0, 0))
+UNIX = timegm((2026, 12, 3, 0, 0, 0))
+NOON = timegm((2026, 12, 3, 12, 0, 0))
+NEXT_UNIX = timegm((2026, 12, 4, 0, 0, 0))
 SLOT = "00:30"
 LOG_ID = 8
 LEAD = 15
@@ -85,7 +95,7 @@ class _Bot:
         return None
 
 
-def _schema(svs, *, date=UNIX, log=True):
+def _schema(svs, *, prep_day=PREP_DAY, log=True):
     assert scope_minister_tables(svs) is True
     ensure_signup_schema(svs)
     if log:
@@ -93,11 +103,8 @@ def _schema(svs, *, date=UNIX, log=True):
             "INSERT INTO reference (guild_id, context, context_id) VALUES (?, 'minister log channel', ?)",
             (GUILD, LOG_ID),
         )
-    if date is not None:
-        svs.execute(
-            "INSERT INTO reference (guild_id, context, context_id) VALUES (?, ?, ?)",
-            (GUILD, f"{DAY} date", date),
-        )
+    if prep_day is not None:
+        set_day_number(svs, GUILD, DAY, prep_day)
     mr.ensure_schema(svs)
     mr.add_lead(svs, GUILD, LEAD)
 
@@ -156,12 +163,12 @@ def _world(
     nickname="Ann",
     fail=False,
     log=True,
-    date=UNIX,
+    prep_day=PREP_DAY,
     time_slot=SLOT,
 ):
     """Link the governor through minister_players, not the users discord id."""
     svs = sqlite3.connect(":memory:")
-    _schema(svs, date=date, log=log)
+    _schema(svs, prep_day=prep_day, log=log)
     users = _users()
     _person(users, 1, nickname, user_discord)
     if discord_id is not None:
@@ -318,8 +325,13 @@ def test_a_started_slot_is_a_skip():
     assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SKIP)]
 
 
-def test_no_assigned_date_sends_nothing():
-    svs, users, bot = _world(date=None)
+def test_no_prep_day_chosen_sends_nothing():
+    svs, users, bot = _world(prep_day=None)
+    svs.execute(
+        "INSERT INTO reference (guild_id, context, context_id) VALUES (?, ?, ?)",
+        (GUILD, f"{DAY} date", UNIX),
+    )
+    svs.commit()
     asyncio.run(mr.run_once(bot, now=_instant() - 60, svs=svs, users=users))
     assert bot.user.sent == []
     assert bot.fetches == []
@@ -337,8 +349,8 @@ def test_no_discord_user_from_link_owner_skips():
     assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SKIP)]
 
 
-def test_a_stored_date_before_today_drops_the_marker_and_sends_nothing():
-    svs, users, bot = _world(date=YESTERDAY)
+def test_a_prep_day_before_today_drops_the_marker_and_sends_nothing():
+    svs, users, bot = _world(prep_day=PREV_PREP_DAY)
     instant = _instant(YESTERDAY)
     _mark(svs, instant)
     asyncio.run(mr.run_once(bot, now=NOON, svs=svs, users=users))
@@ -350,7 +362,7 @@ def test_a_stored_date_before_today_drops_the_marker_and_sends_nothing():
 
 
 def test_an_earlier_slot_today_keeps_its_marker_and_does_not_send_again():
-    svs, users, bot = _world(date=UNIX)
+    svs, users, bot = _world(prep_day=PREP_DAY)
     instant = _instant()
     assert UNIX <= instant < NOON
     _mark(svs, instant)
@@ -363,7 +375,7 @@ def test_an_earlier_slot_today_keeps_its_marker_and_does_not_send_again():
 
 
 def test_a_slot_at_todays_midnight_is_kept():
-    svs, users, bot = _world(date=UNIX, time_slot="00:00")
+    svs, users, bot = _world(prep_day=PREP_DAY, time_slot="00:00")
     instant = _instant(time_slot="00:00")
     assert instant == UNIX == mr._utc_midnight(NOON)
     _mark(svs, instant)
@@ -373,21 +385,23 @@ def test_a_slot_at_todays_midnight_is_kept():
     assert bot.fetches == []
 
 
-def test_changing_the_date_or_the_slot_drops_the_old_marker():
+def test_changing_the_prep_day_or_the_slot_drops_the_old_marker():
     svs, users, bot = _world()
     instant = _instant()
     asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
     assert len(bot.user.sent) == 1
 
-    svs.execute(
-        "UPDATE reference SET context_id=? WHERE context=?",
-        (NEXT_UNIX, f"{DAY} date"),
-    )
-    svs.commit()
+    set_day_number(svs, GUILD, DAY, NEXT_PREP_DAY)
+    asyncio.run(mr.run_once(bot, now=instant, svs=svs, users=users))
+    assert (DAY, 1, instant, LEAD, mr.SENT) not in _sent_rows(svs)
+    assert len(bot.user.sent) == 1
+
     new_instant = _instant(NEXT_UNIX)
     asyncio.run(mr.run_once(bot, now=new_instant - 60, svs=svs, users=users))
     assert (DAY, 1, instant, LEAD, mr.SENT) not in _sent_rows(svs)
     assert (DAY, 1, new_instant, LEAD, mr.SENT) in _sent_rows(svs)
+    assert len(bot.user.sent) == 2
+    asyncio.run(mr.run_once(bot, now=new_instant - 30, svs=svs, users=users))
     assert len(bot.user.sent) == 2
 
     svs.execute("UPDATE appointments SET time=? WHERE fid=1", ("02:00",))
@@ -703,12 +717,9 @@ def test_removing_the_last_lead_queues_nothing():
     assert _sent_rows(svs) == []
 
 
-def test_each_server_keeps_its_own_times_and_its_own_reminders():
+def test_each_server_keeps_its_own_prep_days_times_and_reminders():
     svs, users, bot = _world()
-    svs.execute(
-        "INSERT INTO reference (guild_id, context, context_id) VALUES (?, ?, ?)",
-        (OTHER_GUILD, f"{DAY} date", UNIX),
-    )
+    set_day_number(svs, OTHER_GUILD, DAY, NEXT_PREP_DAY)
     _book(svs, 1, "02:00", guild_id=OTHER_GUILD)
     assert mr.list_leads(svs, OTHER_GUILD) == []
     assert mr.add_lead(svs, OTHER_GUILD, 60) is None
@@ -716,11 +727,21 @@ def test_each_server_keeps_its_own_times_and_its_own_reminders():
     assert mr.list_leads(svs, OTHER_GUILD) == [60]
 
     here = _instant()
-    there = _instant(time_slot="02:00")
+    there = _instant(NEXT_UNIX, "02:00")
     asyncio.run(mr.run_once(bot, now=here - LEAD * 60, svs=svs, users=users))
+    assert _dms(bot) == [_sentence(here)]
+    assert _sent_rows(svs) == [(DAY, 1, here, LEAD, mr.SENT)]
+
+    # Other server's slot time on GUILD's prep day must not trigger.
+    asyncio.run(mr.run_once(bot, now=_instant(UNIX, "02:00") - 60 * 60, svs=svs, users=users))
+    assert _dms(bot) == [_sentence(here)]
+
     asyncio.run(mr.run_once(bot, now=there - 60 * 60, svs=svs, users=users))
     assert _dms(bot) == [_sentence(here), _sentence(there, "02:00")]
-    assert sorted(row[:4] for row in _sent_rows(svs)) == [(DAY, 1, here, LEAD), (DAY, 1, there, 60)]
+    assert svs.execute(
+        """SELECT guild_id, appointment_type, fid, slot_unix, lead_minutes, outcome
+           FROM minister_reminder_sent"""
+    ).fetchall() == [(OTHER_GUILD, DAY, 1, there, 60, mr.SENT)]
 
 
 def test_a_reminder_names_the_server_it_came_from():
@@ -733,6 +754,77 @@ def test_the_closed_dm_line_goes_to_that_servers_log():
     svs, users, bot = _world(fail=True)
     asyncio.run(mr.run_once(bot, now=_instant() - 60, svs=svs, users=users))
     assert bot.log.guilds == [GUILD]
+
+
+def test_missing_minister_settings_table_sends_nothing_and_keeps_markers():
+    svs = sqlite3.connect(":memory:")
+    svs.execute(
+        """CREATE TABLE appointments (
+            guild_id INTEGER NOT NULL,
+            fid INTEGER,
+            appointment_type TEXT,
+            time TEXT,
+            alliance INTEGER,
+            alliance_tag TEXT,
+            PRIMARY KEY (guild_id, fid, appointment_type)
+        )"""
+    )
+    mr.ensure_schema(svs)
+    mr.add_lead(svs, GUILD, LEAD)
+    _book(svs, 1, SLOT)
+    _book(svs, 2, SLOT)
+    instant = _instant()
+    _mark(svs, instant, fid=1)
+    users = _users()
+    _person(users, 1, "Ann", 100)
+    _person(users, 2, "Bea", 200)
+    bot = _Bot()
+
+    asyncio.run(mr.run_once(bot, now=instant - 60, svs=svs, users=users))
+    assert bot.user.sent == []
+    assert bot.fetches == []
+    assert _sent_rows(svs) == [(DAY, 1, instant, LEAD, mr.SENT)]
+
+
+def test_battle_saturday_is_cached_per_guild_within_a_tick(monkeypatch):
+    svs, users, _bot = _world()
+    assert mr.add_lead(svs, GUILD, 60) is None
+    _person(users, 2, "Bea", 200)
+    _book(svs, 2, "01:00", guild_id=GUILD)
+    set_day_number(svs, OTHER_GUILD, DAY, PREP_DAY)
+    assert mr.add_lead(svs, OTHER_GUILD, LEAD) is None
+    _book(svs, 1, SLOT, guild_id=OTHER_GUILD)
+    _book(svs, 2, "01:00", guild_id=OTHER_GUILD)
+
+    calls = []
+    real_current_cycle = ms.current_cycle
+
+    def counted_cycle(conn, guild_id, now, calendar):
+        calls.append(guild_id)
+        return real_current_cycle(conn, guild_id, now, calendar)
+
+    monkeypatch.setattr(ms, "current_cycle", counted_cycle)
+    due = mr._due(svs, _instant() - LEAD * 60)
+    assert len(due) >= 3
+    assert calls == [GUILD, OTHER_GUILD]
+
+
+def test_import_order_has_no_circular_import():
+    repo = str(Path(__file__).resolve().parent.parent)
+    env = {**os.environ, "PYTHONPATH": repo}
+    for code in (
+        "import cogs.minister_reminders; import cogs.minister_signup",
+        "import cogs.minister_signup; import cogs.minister_reminders",
+    ):
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_existing_reminder_times_move_onto_the_pinned_server():

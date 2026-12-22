@@ -17,6 +17,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/docker.yml
+!.github/workflows/tests.yml
 !tests/
 !tests/**
 tests/sim/gallery/

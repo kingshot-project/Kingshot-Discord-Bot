@@ -479,7 +479,7 @@ class BotHealth(commands.Cog):
             'total_mb': total_mb,
             'wal_mb': wal_mb,
             'last_cleanup': last_cleanup,
-            'message': f'{total_mb:.1f} MB'
+            'message': f'{total_mb:.1f} MB' + ('' if status == STATUS_HEALTHY else '. Run Cleanup can shrink them')
         }
 
     @staticmethod

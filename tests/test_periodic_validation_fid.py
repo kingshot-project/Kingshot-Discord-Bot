@@ -41,7 +41,7 @@ def test_stateless_id_falls_back_to_member_with_state(monkeypatch):
     _patch(monkeypatch, {"222": 2704}, ["222"])
     cog, logs = _cog("111")
     assert asyncio.run(gr.resolve_periodic_validation_fid(cog)) == ("222", "alliance_member")
-    assert any("no state on file" in line for line in logs)
+    assert any("no kingdom on file" in line for line in logs)
 
 
 def test_no_id_with_state_skips_the_run(monkeypatch):

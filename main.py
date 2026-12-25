@@ -70,6 +70,7 @@ def _bootstrap_from_main_branch(zip_url):
 try:
     from cogs import bot_startup_display as startup
     from cogs.bot_restart import restart_process
+    from cogs.bot_version import MAJOR, chosen_major, is_newer_version, newest_release
 except ImportError:
     # cogs/ is missing (likely a bare main.py drop). Fetch the full source for this branch and restart.
     _bootstrap_from_main_branch(os.environ.get(
@@ -408,31 +409,10 @@ def has_obsolete_requirements():
 UPDATE_SOURCES = [
     {
         "name": "GitHub",
-        "api_url": "https://api.github.com/repos/kingshot-project/Kingshot-Discord-Bot/releases/latest",
+        "api_url": "https://api.github.com/repos/kingshot-project/Kingshot-Discord-Bot/releases?per_page=100",
         "primary": True
     }
 ]
-
-def _parse_version(tag):
-    """(major, minor, patch) for a vX.Y.Z tag, else None."""
-    if not tag:
-        return None
-    try:
-        parts = [int(n) for n in tag.strip().lstrip("vV").split(".")[:3]]
-    except ValueError:
-        return None
-    if not parts:
-        return None
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts)
-
-def _is_newer_version(candidate, current):
-    """True if candidate is a strictly newer vX.Y.Z than current; unparseable -> True so odd tags aren't blocked."""
-    c, cur = _parse_version(candidate), _parse_version(current)
-    if c is None or cur is None:
-        return True
-    return c > cur
 
 def get_latest_release_info(beta_mode=False):
     """Try to get latest release info from multiple sources."""
@@ -457,8 +437,8 @@ def get_latest_release_info(beta_mode=False):
                         }
                 else:
                     response = requests.get(source['api_url'], timeout=30)
-                    if response.status_code == 200:
-                        data = response.json()
+                    data = newest_release(response.json(), chosen_major() or MAJOR) if response.status_code == 200 else None
+                    if data:
                         # Use GitHub's automatic source archive
                         repo_name = source['api_url'].split('/repos/')[1].split('/releases')[0]
                         download_url = f"https://github.com/{repo_name}/archive/refs/tags/{data['tag_name']}.zip"
@@ -476,7 +456,7 @@ def get_latest_release_info(beta_mode=False):
         except Exception:
             continue
 
-    startup.phase_fail("Update check failed (all sources unreachable)")
+    startup.phase_fail(f"Update check failed (no v{chosen_major() or MAJOR} release found)")
     return None
 
 def download_requirements_from_release(beta_mode=False):
@@ -672,7 +652,8 @@ def ensure_opencv_headless():
     try:
         subprocess.check_call(
             [sys.executable, "-m", "pip", "uninstall", "-y",
-             "opencv-python", "opencv-contrib-python", "opencv-python-headless"],
+             "opencv-python", "opencv-contrib-python", "opencv-python-headless",
+             *(["--break-system-packages"] if break_system_packages_arg() else [])],
             timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         cmd = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "opencv-python-headless"]
@@ -706,7 +687,7 @@ def setup_dependencies(beta_mode=False):
     ensure_opencv_headless()
     return True
 
-beta_mode = "--beta" in sys.argv
+beta_mode = "--beta" in sys.argv and chosen_major() is None
 if not setup_dependencies(beta_mode=beta_mode):
     pass  # Warnings already shown by setup_dependencies
 
@@ -923,7 +904,7 @@ if __name__ == "__main__":
         print(Fore.GREEN + "Migration completed. Now using GitHub release system." + Style.RESET_ALL)
 
     async def check_and_update_files():
-        beta_mode = "--beta" in sys.argv
+        beta_mode = "--beta" in sys.argv and chosen_major() is None
         repair_mode = "--repair" in sys.argv
         # Auto-detect beta installs (version starts with "beta-") so --repair stays on the same channel.
         if repair_mode and not beta_mode and os.path.exists("version"):
@@ -953,7 +934,7 @@ if __name__ == "__main__":
 
             # Only move to a strictly newer release; beta/repair always proceed.
             # A stale mirror (e.g. GitLab behind GitHub) must never downgrade us.
-            is_upgrade = repair_mode or beta_mode or _is_newer_version(latest_tag, current_version)
+            is_upgrade = repair_mode or beta_mode or switching or is_newer_version(latest_tag, current_version)
 
             if (current_version != latest_tag and is_upgrade) or repair_mode:
                 if repair_mode:
@@ -961,13 +942,15 @@ if __name__ == "__main__":
                     print("  This will overwrite existing files and restore any missing components.")
                 else:
                     startup.update_available(latest_tag, source_name)
+                    if switching:
+                        print(f"  Switching to {latest_tag}. The bot's data stays as it is.")
                     print(f"  Update Notes: {release_info['body']}")
                 print()
 
                 update = False
 
                 if not is_container():
-                    if "--autoupdate" in sys.argv or repair_mode:
+                    if "--autoupdate" in sys.argv or repair_mode or switching:
                         update = True
                     elif not sys.stdin or not sys.stdin.isatty():
                         # Headless host: input() would raise EOFError and crash-loop startup while an update is pending.
@@ -1152,9 +1135,10 @@ if __name__ == "__main__":
     from datetime import datetime
             
     # Handle update/repair logic
+    switching = chosen_major() not in (None, MAJOR)
     if "--repair" in sys.argv:
         asyncio.run(check_and_update_files())
-    elif "--no-update" in sys.argv:
+    elif "--no-update" in sys.argv and not switching:
         startup.phase_ok("Update check skipped")
     else:
         asyncio.run(check_and_update_files())

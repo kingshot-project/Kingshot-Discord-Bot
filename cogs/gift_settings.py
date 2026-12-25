@@ -30,15 +30,17 @@ def ensure_test_fid_settings(conn) -> bool:
     return seeded
 
 
-async def update_test_fid(cog, new_fid, kid=None):
+async def update_test_fid(cog, new_fid, kid=None) -> bool:
     """Set the test ID and its kingdom (needed for redemption/validation)."""
     try:
         cog.settings_cursor.execute(
             "INSERT INTO test_fid_settings (test_fid, kid) VALUES (?, ?)", (new_fid, kid))
         cog.settings_conn.commit()
         cog.logger.info(f"Test ID updated to {new_fid} (kingdom {kid})")
+        return True
     except Exception as e:
         cog.logger.exception(f"Error updating test ID: {e}")
+        return False
 
 
 def get_test_fid(cog):
@@ -159,7 +161,10 @@ class TestIDModal(discord.ui.Modal, title="Set Test ID"):
                     ephemeral=True)
                 return
             else:
-                await self.cog.update_test_fid(raw, int(kid_raw))
+                if not await self.cog.update_test_fid(raw, int(kid_raw)):
+                    await ui_v2.tell(interaction, f"{theme.deniedIcon} The test ID wasn't saved. "
+                                                  "The bot's log has the details.")
+                    return
                 self.cog.logger.info(f"Test FID set to {raw} (kingdom {kid_raw}) by {interaction.user.id}.")
 
             # Refresh the settings menu in place so it shows the new mode.

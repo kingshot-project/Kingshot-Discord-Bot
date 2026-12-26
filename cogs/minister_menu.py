@@ -117,6 +117,17 @@ class UpdateNamesModal(discord.ui.Modal):
                UNION SELECT 1 FROM minister_players WHERE fid = ?""",
             (self.guild_id, fid, self.guild_id, fid, fid)).fetchone() is not None
 
+    def may_name(self, fid: int, user_id: int) -> bool:
+        """Players who are booked or signed up here, and members of the alliances this admin manages."""
+        member = self.cog.users_conn.execute("SELECT alliance FROM users WHERE fid = ?", (fid,)).fetchone()
+        if member is None:
+            return self.is_signed_up(fid)
+        alliance_ids, is_global = PermissionManager.get_admin_alliance_ids(user_id, self.guild_id)
+        return is_global or str(member[0]) in map(str, alliance_ids) or self.cog.svs_conn.execute(
+            """SELECT 1 FROM appointments WHERE guild_id = ? AND fid = ?
+               UNION SELECT 1 FROM minister_applications WHERE guild_id = ? AND fid = ?""",
+            (self.guild_id, fid, self.guild_id, fid)).fetchone() is not None
+
     def save_name(self, fid: int, name: str) -> bool:
         if self.is_member(fid):
             return bool(apply_member_edit(fid, nickname=name))
@@ -140,7 +151,7 @@ class UpdateNamesModal(discord.ui.Modal):
                 skipped += 1
                 continue
             fid = int(fid_str)
-            if not self.is_member(fid) and not self.is_signed_up(fid):
+            if not self.may_name(fid, interaction.user.id):
                 unknown.append(fid_str)
             elif self.save_name(fid, name):
                 updated += 1

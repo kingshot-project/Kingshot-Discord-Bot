@@ -16,7 +16,9 @@ import io
 import re
 from contextlib import closing
 from .permission_handler import PermissionManager
-from .pimp_my_bot import theme, safe_edit_message, menu_timeout, confirm_timeout, plural, count_text
+from .pimp_my_bot import (
+    ConfirmView, theme, safe_edit_message, menu_timeout, confirm_timeout, plural, count_text,
+)
 from .process_queue import MEMBER_ADD, PreemptedException
 from .bot_level_mapping import LEVEL_MAPPING, parse_furnace_level
 from .alliance import resolve_alliance_kid, kingdom_lock_reason, KINGDOM_CHECK_UNAVAILABLE
@@ -280,6 +282,13 @@ def _link_member_discord(fid, discord_id, server_id) -> str | None:
         return None
 
 
+def _known_fids(alliance_id=None) -> set[str]:
+    """The IDs of every member, or of one alliance."""
+    with closing(sqlite3.connect('db/users.sqlite', timeout=30.0)) as db:
+        return {str(fid) for fid, home in db.execute("SELECT fid, alliance FROM users")
+                if alliance_id is None or str(home) == str(alliance_id)}
+
+
 def _apply_member_csv(text, alliance_id, server_id, known):
     """Update existing members from a member CSV.
 
@@ -296,6 +305,7 @@ def _apply_member_csv(text, alliance_id, server_id, known):
     profiles = _extract_profiles_from_csv(text)
     discord_by_fid = dict(_discord_cells(text))
     stored = _stored_discord_ids() if discord_by_fid else {}
+    members = _known_fids(alliance_id)
     updated, skipped = 0, 0
     errors, state_fids = [], []
     pending, blocked = {}, set()
@@ -335,6 +345,9 @@ def _apply_member_csv(text, alliance_id, server_id, known):
 
         discord_changed = False
         if discord_id is not None:
+            if fid not in members:
+                errors.append(f"`{fid}` - is in another alliance")
+                continue
             result = _link_member_discord(fid, discord_id, server_id)
             if result in (discord_link.LINKED, discord_link.MOVED):
                 discord_changed = True
@@ -1072,7 +1085,7 @@ class ManageMembersView(MemberListView):
             f"{theme.transferIcon} **Transfer**",
             "└ Move the picked members to another alliance",
             f"{theme.editListIcon} **Edit** / {theme.linkIcon} **Discord**",
-            "└ Change one member's details or Discord",
+            "└ Change one member, or pick several to remove their Discord links",
             f"{theme.warnIcon} **Discipline**",
             "└ Warnings and kicks noted for one member",
             f"{theme.editListIcon} **Bulk Edit** / {theme.importIcon} **Import** / {theme.exportIcon} **Export**",
@@ -1229,12 +1242,14 @@ class ManageMembersView(MemberListView):
         self.add_item(edit_btn)
 
         if self.CAN_EDIT:
+            several = len(self.pending_selections) > 1
+            linked = len(self._linked_selection())
             discord_btn = discord.ui.Button(
-                label="Discord",
+                label=f"Unlink ({linked})" if several else "Discord",
                 emoji=theme.linkIcon,
-                style=discord.ButtonStyle.primary,
+                style=discord.ButtonStyle.danger if several else discord.ButtonStyle.primary,
                 custom_id="member_discord",
-                disabled=len(self.pending_selections) != 1,
+                disabled=not (linked if several else has_selection),
                 row=3,
             )
             discord_btn.callback = self._on_discord_link
@@ -1291,16 +1306,25 @@ class ManageMembersView(MemberListView):
             self.pending_selections.add(int(value))
         await self._rerender(interaction)
 
+    def _linked_selection(self) -> list[dict]:
+        return [m for m in self.all_members
+                if m['fid'] in self.pending_selections and m.get('discord_id')]
+
+    async def _may_edit(self, interaction: discord.Interaction) -> bool:
+        guild_id = getattr(interaction, "guild_id", None)
+        if (interaction.user.id == self.author_id and self.CAN_EDIT
+                and await asyncio.to_thread(
+                    _may_edit_members, interaction.user.id, guild_id, self.alliance_id)):
+            return True
+        await interaction.response.send_message(
+            f"{theme.deniedIcon} You don't have permission to edit members.",
+            ephemeral=True,
+        )
+        return False
+
     async def _single_editable_member(self, interaction: discord.Interaction, purpose: str):
         """The one selected member, or None after telling the user why not."""
-        guild_id = getattr(interaction, "guild_id", None)
-        if (interaction.user.id != self.author_id or not self.CAN_EDIT
-                or not await asyncio.to_thread(
-                    _may_edit_members, interaction.user.id, guild_id, self.alliance_id)):
-            await interaction.response.send_message(
-                f"{theme.deniedIcon} You don't have permission to edit members.",
-                ephemeral=True,
-            )
+        if not await self._may_edit(interaction):
             return None
         if len(self.pending_selections) != 1:
             await interaction.response.send_message(
@@ -1318,6 +1342,9 @@ class ManageMembersView(MemberListView):
         return member
 
     async def _on_discord_link(self, interaction: discord.Interaction):
+        if len(self.pending_selections) > 1:
+            await self._ask_to_unlink(interaction)
+            return
         member = await self._single_editable_member(interaction, "link a Discord user")
         if member is None:
             return
@@ -1325,6 +1352,28 @@ class ManageMembersView(MemberListView):
         await interaction.response.send_message(
             embed=view.build_embed(), view=view, ephemeral=True,
         )
+
+    async def _ask_to_unlink(self, interaction: discord.Interaction):
+        if not await self._may_edit(interaction):
+            return
+        linked = {m['fid'] for m in self._linked_selection()}
+        view = _UnlinkConfirmView(self)
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                title=f"{theme.linkIcon} Remove Discord Links",
+                description=(
+                    f"Unlink **{count_text(len(linked), 'member')}** in **{self.alliance_name}** "
+                    f"from Discord?\n"
+                    f"{selected_members_text(self.members, linked)}\n\n"
+                    f"They stay in the alliance. If you might want the links back, "
+                    f"use **Export** first to save them."
+                ),
+                color=theme.emColor2,
+            ),
+            view=view,
+            ephemeral=True,
+        )
+        view.message = await interaction.original_response()
 
     async def _on_discipline(self, interaction: discord.Interaction):
         member = await self._single_editable_member(interaction, "open its Discipline Log")
@@ -1341,7 +1390,7 @@ class ManageMembersView(MemberListView):
             try:
                 await self.message.edit(embed=self.build_embed(), view=self)
             except discord.HTTPException as e:
-                logger.warning(f"Member list: could not refresh after a discipline change: {e}")
+                logger.warning(f"Member list: could not refresh after a change: {e}")
 
     async def _on_add_members(self, interaction: discord.Interaction):
         await interaction.response.send_modal(AddMemberModal(self.alliance_id))
@@ -1452,8 +1501,7 @@ class ManageMembersView(MemberListView):
 
     def _known_fids(self) -> set:
         try:
-            with sqlite3.connect('db/users.sqlite', timeout=30.0) as db:
-                return {str(r[0]) for r in db.execute("SELECT fid FROM users").fetchall()}
+            return _known_fids()
         except sqlite3.Error as e:
             logger.warning(f"Member import: could not read existing IDs: {e}")
             return set()
@@ -1654,6 +1702,54 @@ def _member_action_log_embed(title, alliance_name, admin, rows, extra_line="", a
         ),
         color=theme.emColor2,
     )
+
+
+class _UnlinkConfirmView(ConfirmView):
+    """Yes/no confirmation for removing the Discord links of the selected members."""
+
+    def __init__(self, parent_view: ManageMembersView):
+        super().__init__()
+        self.parent_view = parent_view
+
+    @discord.ui.button(label="Remove Links", emoji=theme.minusIcon,
+                       style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        parent = self.parent_view
+        if not await parent._may_edit(interaction):
+            return
+        self.stop()
+        await interaction.response.defer()
+        parent._reload_members()
+        unlinked = parent._linked_selection()
+        await asyncio.to_thread(discord_link.clear_discord_users, [m['fid'] for m in unlinked])
+        logger.info(f"Bulk unlink: {len(unlinked)} members in {parent.alliance_name}")
+        await _post_alliance_log(
+            parent.cog.bot, parent.alliance_id,
+            _member_action_log_embed(
+                f"{theme.linkIcon} Discord Links Removed",
+                parent.alliance_name, interaction.user, unlinked,
+            ),
+        )
+        parent._reload_members()
+        await parent._refresh_message()
+        await interaction.edit_original_response(
+            embed=discord.Embed(
+                title=f"{theme.verifiedIcon} Discord Links Removed",
+                description=(
+                    f"Unlinked **{count_text(len(unlinked), 'member')}** in "
+                    f"**{parent.alliance_name}**."
+                ),
+                color=theme.emColor3,
+            ),
+            view=None,
+        )
+
+    @discord.ui.button(label="Cancel", emoji=theme.deniedIcon,
+                       style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.defer()
+        await interaction.delete_original_response()
 
 
 class _RemoveSelectedConfirmView(discord.ui.View):
@@ -2382,8 +2478,8 @@ class AllianceMemberOperations(commands.Cog):
             if existing:
                 alliance_val = existing[1]
                 self.c_alliance.execute("SELECT 1 FROM alliance_list WHERE alliance_id=?", (alliance_val,))
-                if alliance_val and self.c_alliance.fetchone() is None:
-                    # Orphan (alliance deleted): drop stale row so the ID can be re-added.
+                if self.c_alliance.fetchone() is None:
+                    # Orphan (alliance deleted, or none): drop stale row so the ID can be re-added.
                     self.c_users.execute("DELETE FROM users WHERE fid=?", (fid,))
                     self.conn_users.commit()
                     fids_to_process.append(fid)

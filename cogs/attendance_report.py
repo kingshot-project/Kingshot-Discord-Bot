@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 import re
 import csv
+import html
 import io
 from io import BytesIO
 import os
@@ -16,6 +17,12 @@ from .bear_track import _reshape_for_chart
 from .pimp_my_bot import theme, menu_timeout
 
 logger = logging.getLogger('bot')
+
+
+def _safe_cell(text) -> str:
+    """Text that a spreadsheet would run as a formula gets a ' in front."""
+    text = str(text)
+    return f"'{text}" if text.startswith(('=', '+', '-', '@', '\t', '\r')) else text
 
 try:
     import matplotlib
@@ -323,8 +330,8 @@ class AttendanceReport(commands.Cog):
         writer = csv.writer(output)
         
         # Write metadata
-        writer.writerow(['Session Name:', session_info['session_name']])
-        writer.writerow(['Alliance:', session_info['alliance_name']])
+        writer.writerow(['Session Name:', _safe_cell(session_info['session_name'])])
+        writer.writerow(['Alliance:', _safe_cell(session_info['alliance_name'])])
         writer.writerow(['Event Type:', event_type_display(session_info.get('event_type') or 'Other')[0]])
         if session_info.get('event_date'):
             writer.writerow(['Event Date:', session_info['event_date'].split('T')[0] if isinstance(session_info['event_date'], str) else session_info['event_date']])
@@ -340,11 +347,11 @@ class AttendanceReport(commands.Cog):
         for record in records:
             writer.writerow([
                 record[0],  # ID
-                record[1],  # Nickname
+                _safe_cell(record[1]),  # Nickname
                 record[2].replace('_', ' ').title(),  # Status
                 record[3] if record[3] else 0,  # Points
-                record[4] if record[4] else 'N/A',  # Last Event
-                record[6]   # Marked By
+                _safe_cell(record[4] or 'N/A'),  # Last Event
+                _safe_cell(record[6])   # Marked By
             ])
         
         output.seek(0)
@@ -357,8 +364,8 @@ class AttendanceReport(commands.Cog):
         writer = csv.writer(output, delimiter='\t')
         
         # Write metadata
-        writer.writerow(['Session Name:', session_info['session_name']])
-        writer.writerow(['Alliance:', session_info['alliance_name']])
+        writer.writerow(['Session Name:', _safe_cell(session_info['session_name'])])
+        writer.writerow(['Alliance:', _safe_cell(session_info['alliance_name'])])
         writer.writerow(['Event Type:', event_type_display(session_info.get('event_type') or 'Other')[0]])
         if session_info.get('event_date'):
             writer.writerow(['Event Date:', session_info['event_date'].split('T')[0] if isinstance(session_info['event_date'], str) else session_info['event_date']])
@@ -374,11 +381,11 @@ class AttendanceReport(commands.Cog):
         for record in records:
             writer.writerow([
                 record[0],  # ID
-                record[1],  # Nickname
+                _safe_cell(record[1]),  # Nickname
                 record[2].replace('_', ' ').title(),  # Status
                 record[3] if record[3] else 0,  # Points
-                record[4] if record[4] else 'N/A',  # Last Event
-                record[6]   # Marked By
+                _safe_cell(record[4] or 'N/A'),  # Last Event
+                _safe_cell(record[6])   # Marked By
             ])
         
         output.seek(0)
@@ -387,11 +394,12 @@ class AttendanceReport(commands.Cog):
 
     async def generate_html_export(self, records, session_info):
         """Generate HTML export file"""
+        title = html.escape(f"{session_info['alliance_name']} - {session_info['session_name']}")
         html_content = f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Attendance Report - {session_info['alliance_name']} - {session_info['session_name']}</title>
+    <title>Attendance Report - {title}</title>
     <style>
         body {{
             font-family: Arial, sans-serif;
@@ -448,7 +456,7 @@ class AttendanceReport(commands.Cog):
 <body>
     <div class="header">
         <h1>Attendance Report</h1>
-        <h2>{session_info['alliance_name']} - {session_info['session_name']}</h2>
+        <h2>{title}</h2>
     </div>
     
     <div class="stats">
@@ -485,11 +493,11 @@ class AttendanceReport(commands.Cog):
             
             html_content += f"""            <tr>
                 <td>{record[0]}</td>
-                <td>{record[1]}</td>
+                <td>{html.escape(str(record[1]))}</td>
                 <td class="{status_class}">{status_display}</td>
                 <td>{record[3] if record[3] else 0:,}</td>
-                <td>{record[4] if record[4] else 'N/A'}</td>
-                <td>{record[6]}</td>
+                <td>{html.escape(str(record[4] or 'N/A'))}</td>
+                <td>{html.escape(str(record[6]))}</td>
             </tr>
 """
         

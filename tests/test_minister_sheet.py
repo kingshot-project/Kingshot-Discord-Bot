@@ -761,7 +761,7 @@ def button_rows(view):
     return [rows[row] for row in sorted(rows)]
 
 
-@pytest.mark.parametrize("with_back,linked,counts", [(True, True, [3, 2]), (False, True, [2, 2]),
+@pytest.mark.parametrize("with_back,linked,counts", [(True, True, [3, 3]), (False, True, [3, 2]),
                                                       (True, False, [2]), (False, False, [1])])
 def test_settings_button_rows_stay_even_and_fit(cog, with_back, linked, counts):
     async def back(interaction):

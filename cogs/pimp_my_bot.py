@@ -8,6 +8,7 @@ import os
 import re
 import io
 import json
+import secrets
 import time
 import base64
 import unicodedata
@@ -2470,6 +2471,20 @@ class Theme(commands.Cog):
             print(f"Error fetching emoji from URL: {e}")
             return {"success": False, "error": str(e)}
 
+    async def _delete_emoji(self, icon):
+        """Deletes the emoji of the bot that an icon used, if it was one."""
+        found = re.search(r'<a?:\w+:(\d+)>', str(icon or ""))
+        if not found:
+            return
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), trust_env=True) as session:
+                async with session.delete(
+                        f"https://discord.com/api/v10/applications/{self.bot.application_id}/emojis/{found[1]}",
+                        headers={"Authorization": f"Bot {self.bot.http.token}"}):
+                    pass
+        except Exception as e:
+            logger.warning(f"Could not delete the old emoji {found[1]}: {e}")
+
     async def _process_emoji_update(self, emoji_name, new_url, themename, view_update_callback=None):
         """
         Process emoji update from URL, uploaded image, or unicode emoji.
@@ -2488,6 +2503,7 @@ class Theme(commands.Cog):
 
         try:
             is_unicode_emoji = new_url and not new_url.startswith('http')
+            old_value = None if is_unicode_emoji else self._get_theme_data(themename).get(emoji_name)
 
             if is_unicode_emoji:
                 new_emoji_str = new_url
@@ -2524,30 +2540,13 @@ class Theme(commands.Cog):
                                 print(f"[ERROR] Image resizing failed: {e}")
                                 return False
 
-                    icons = self._get_theme_data(themename)
-                    old_value = icons.get(emoji_name, "")
-
-                    emoji_pattern = r'<a?:(\w+):(\d+)>'
-                    old_emoji_match = re.search(emoji_pattern, str(old_value))
-
                     # Discord emoji names: 2-32 chars, lowercase alphanumeric + underscores only
                     base_name = re.sub(r'[^a-z0-9]', '_', emoji_name.lower())
                     safe_theme = re.sub(r'[^a-z0-9]', '_', themename.lower())
                     # Remove consecutive underscores and trim
-                    new_emoji_name = re.sub(r'_+', '_', f"{safe_theme}_{base_name}").strip('_')[:32]
-                    # Ensure at least 2 chars
-                    if len(new_emoji_name) < 2:
-                        new_emoji_name = f"em_{new_emoji_name}"[:32]
-
-                    if old_emoji_match:
-                        old_emoji_id = old_emoji_match.group(2)
-                        delete_url = f"https://discord.com/api/v10/applications/{app_id}/emojis/{old_emoji_id}"
-                        headers = {"Authorization": f"Bot {bot_token}"}
-                        try:
-                            async with session.delete(delete_url, headers=headers):
-                                pass
-                        except Exception:
-                            pass
+                    new_emoji_name = re.sub(r'_+', '_', f"{safe_theme}_{base_name}").strip('_')[:27]
+                    # A name can only be used once, and the icon's old emoji still exists now
+                    new_emoji_name = f"{new_emoji_name}_{secrets.token_hex(2)}"
 
                     if new_url.lower().endswith('.gif'):
                         mime_type = "image/gif"
@@ -2587,6 +2586,8 @@ class Theme(commands.Cog):
                 result = cursor.fetchone()
                 if result and result[0] == 1:
                     theme.load()
+
+            await self._delete_emoji(old_value)
 
             # Call view update callback if provided
             if view_update_callback:
@@ -3254,6 +3255,7 @@ class Theme(commands.Cog):
                 values_dict = {
                     'themeName': theme_name,
                     'themeCreator': interaction.user.id,
+                    'created_guild_id': interaction.guild_id,
                     'is_active': 0,
                     'themeDescription': theme_data.get('themeDescription', '')
                 }
@@ -3415,6 +3417,7 @@ class Theme(commands.Cog):
                 values_dict = {
                     'themeName': theme_name,
                     'themeCreator': message.author.id,
+                    'created_guild_id': message.guild.id if message.guild else None,
                     'is_active': 0,
                     'themeDescription': theme_data.get('themeDescription', '')
                 }

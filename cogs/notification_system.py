@@ -116,14 +116,7 @@ class QuarantinedNotificationActionView(discord.ui.View):
         self.add_item(delete_btn)
 
     async def _ensure_admin(self, interaction: discord.Interaction) -> bool:
-        try:
-            with sqlite3.connect('db/settings.sqlite') as db:
-                row = db.cursor().execute(
-                    "SELECT 1 FROM admin WHERE id = ?", (interaction.user.id,)
-                ).fetchone()
-        except Exception:
-            row = None
-        if row is None:
+        if not PermissionManager.is_admin(interaction.user.id)[0]:
             await interaction.response.send_message(
                 f"{theme.deniedIcon} Only bot admins can act on this notice.",
                 ephemeral=True,
@@ -182,6 +175,14 @@ def _time_left_text(minutes: int) -> str:
     amounts = ((days, "day"), (rest // 60, "hour"), (rest % 60, "minute"))
     parts = [f"{amount} {unit if amount == 1 else unit + 's'}" for amount, unit in amounts if amount]
     return " ".join(parts[:2]) or "0 minutes"
+
+
+def _send_times(notification_type: int, description: str) -> list[int]:
+    """How many minutes before the event a notification goes out."""
+    if notification_type == 6 and description.startswith("CUSTOM_TIMES:"):
+        times = description.removeprefix("CUSTOM_TIMES:").split("|")[0]
+        return [int(minutes) for minutes in times.split("," if "," in times else "-")]
+    return {1: [30, 10, 5, 0], 2: [10, 5, 0], 3: [5, 0], 4: [5], 5: [0]}.get(notification_type, [])
 
 
 class NotificationSystem(commands.Cog):
@@ -903,8 +904,7 @@ class NotificationSystem(commands.Cog):
                             SET deleted_at = ?
                             WHERE id = ?
                         """, (now.isoformat(), history_id))
-
-                self.conn.commit()
+                        self.conn.commit()  # before the next message: an open write locks the database for the whole bot
 
             except Exception as e:
                 logger.error(f"Error in message deletion checker: {e}")
@@ -914,7 +914,10 @@ class NotificationSystem(commands.Cog):
 
     async def check_notifications(self):
         await self.bot.wait_until_ready()
+        previous = None
         while not self.bot.is_closed():
+            # One time for the whole round: sending takes a while, and everything due now has to go out.
+            now = datetime.now(pytz.UTC)
             try:
 
                 self.cursor.execute("""
@@ -931,7 +934,7 @@ class NotificationSystem(commands.Cog):
                 for notification in notifications:
                     try:
                         with use_guild_theme(notification[1]):
-                            await self.process_notification(notification)
+                            await self.process_notification(notification, now, previous)
                     except Exception as e:
                         logger.error(f"Error processing notification {notification[0]}: {e}")
                         print(f"Error processing notification {notification[0]}: {e}")
@@ -941,6 +944,7 @@ class NotificationSystem(commands.Cog):
                 logger.error(f"Error in notification checker: {e}")
                 print(f"Error in notification checker: {e}")
 
+            previous = now
             await asyncio.sleep(0.1)
 
     def get_guild_deletion_settings(self, guild_id: int) -> tuple[bool, int]:
@@ -1067,8 +1071,7 @@ class NotificationSystem(commands.Cog):
                         SET deleted_at = ?
                         WHERE id = ?
                     """, (datetime.now(pytz.UTC).isoformat(), history_id))
-
-            self.conn.commit()
+                    self.conn.commit()
         except Exception as e:
             logger.error(f"Error deleting previous notifications: {e}")
             print(f"Error deleting previous notifications: {e}")
@@ -1080,7 +1083,8 @@ class NotificationSystem(commands.Cog):
             weekdays.update(int(p) for p in row[0].split('|') if p)
         return weekdays
 
-    async def process_notification(self, notification):
+    async def process_notification(self, notification, now: datetime | None = None, previous: datetime | None = None):
+        """Sends a notification when it's due. `previous` is when the round before `now` started."""
         id = None  # Initialize to avoid UnboundLocalError in exception handler
         try:
             (id, guild_id, channel_id, hour, minute, timezone, description,
@@ -1092,10 +1096,16 @@ class NotificationSystem(commands.Cog):
                 return
 
             tz = get_timezone(timezone)
-            now = datetime.now(tz)
+            now = now.astimezone(tz) if now else datetime.now(tz)
             next_time = datetime.fromisoformat(next_notification)
+            notification_times = _send_times(notification_type, description)
+            minutes_until = (next_time - now).total_seconds() / 60
+            # Minutes the round before this one took. What became due meanwhile is sent now, unless the PC slept.
+            round_took = min(10, (now - previous).total_seconds() / 60) if previous else 0
+            missed = next((minutes for minutes in notification_times
+                           if minutes_until - minutes <= -0.1 <= minutes_until - minutes + round_took - 0.2), None)
 
-            if next_time < now:
+            if next_time < now and missed is None:
                 if repeat_enabled:
                     if isinstance(repeat_minutes, int) and repeat_minutes > 0:
                         # Handle repeated notifications: Move next_time forward by missed intervals
@@ -1123,39 +1133,14 @@ class NotificationSystem(commands.Cog):
                 self.conn.commit()
                 return
 
-            time_until = next_time - now
-            minutes_until = time_until.total_seconds() / 60
-
-            if time_until.total_seconds() < -0.1:
-                return
-
-            notification_times = []
-
-            if notification_type == 1:
-                notification_times = [30, 10, 5, 0]
-            elif notification_type == 2:
-                notification_times = [10, 5, 0]
-            elif notification_type == 3:
-                notification_times = [5, 0]
-            elif notification_type == 4:
-                notification_times = [5]
-            elif notification_type == 5:
-                notification_times = [0]
-            elif notification_type == 6:
-                if description.startswith("CUSTOM_TIMES:"):
-                    times_str = description.split("CUSTOM_TIMES:")[1].split("|")[0]
-                    if ',' in times_str:
-                        notification_times = [int(t.strip()) for t in times_str.split(',')]
-                    else:
-                        notification_times = [int(t.strip()) for t in times_str.split('-')]
-                    description = description.partition("|")[2]
+            if description.startswith("CUSTOM_TIMES:"):
+                description = description.partition("|")[2]
 
             should_notify = False
             current_time = None
 
             for notify_time in notification_times:
-                time_diff = abs(minutes_until - notify_time)
-                if time_diff < 0.1:
+                if abs(minutes_until - notify_time) < 0.1 or notify_time == missed:
                     # sent_at is stored as UTC wall time - compare in UTC, not the notification's timezone.
                     thirty_seconds_ago = (datetime.now(pytz.UTC) - timedelta(seconds=30)).strftime('%Y-%m-%d %H:%M:%S')
 
@@ -1212,7 +1197,7 @@ class NotificationSystem(commands.Cog):
                     else:
                         mention_text = f"Member {member_id}"
 
-                rounded_time = round(minutes_until)
+                rounded_time = max(0, round(minutes_until))
 
                 time_text = _time_left_text(rounded_time)
 

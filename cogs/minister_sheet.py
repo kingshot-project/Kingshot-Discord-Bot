@@ -11,12 +11,14 @@ from typing import Callable
 
 import aiohttp
 import discord
+import pytz
 from discord.ext import commands, tasks
 from discord.utils import escape_markdown
 
 from .minister_archive import Actor
 from .minister_leaders import LeaderConfirmView, LeaderDaysView, LeaderView, balanced_rows, fit_lines, show_view
 from .minister_post import SIGNUP_MODES, WarnOnce, claim_id, is_private, show_privately, utc_now, window_text
+from .notification_event_types import get_timezone, utc_offset_zone_name
 from .minister_signup import (
     CYCLE_LOCK,
     DAYS,
@@ -169,13 +171,15 @@ def _date_parts(text: str, day_first: bool) -> tuple[tuple[int, int, int], str] 
     return (year, first, second), text[found.end():]
 
 
-def parse_timestamp(text: str, day_first: bool = False) -> datetime | None:
+def parse_timestamp(text: str, day_first: bool = False, zone: str = "UTC") -> datetime | None:
+    """The moment in a timestamp cell. Google writes them without a timezone, in the one of the sheet."""
     text = text.strip()
     if not text:
         return None
+    tz = get_timezone(zone)
     try:
         found = datetime.fromisoformat(text)
-        return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+        return found if found.tzinfo else tz.localize(found).astimezone(timezone.utc)
     except ValueError:
         pass
     parts = _date_parts(text, day_first)
@@ -186,8 +190,8 @@ def parse_timestamp(text: str, day_first: bool = False) -> datetime | None:
     if clock is None:
         return None
     try:
-        return datetime(year, month, day, *clock, tzinfo=timezone.utc)
-    except ValueError:
+        return tz.localize(datetime(year, month, day, *clock)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -230,6 +234,10 @@ def mapped_column(mapping: dict, key: str) -> str | None:
     return mapping.get(key)
 
 
+def sheet_zone(mapping: dict) -> str:
+    return mapping.get("zone") or "UTC"
+
+
 def _cell(cells: dict[str, str], mapping: dict, key: str) -> str:
     column = mapped_column(mapping, key)
     return cells.get(column, "") if column else ""
@@ -244,7 +252,7 @@ def _parse_player(cells: dict[str, str], mapping: dict, slots: list[str] | None,
     fid, tag_text = parse_player_id(clean_id(_cell(cells, mapping, "id"))), _cell(cells, mapping, "tag")
     if fid is None:
         return {}, ID_NOT_NUMBER
-    stamp = parse_timestamp(_cell(cells, mapping, "timestamp"), day_first)
+    stamp = parse_timestamp(_cell(cells, mapping, "timestamp"), day_first, sheet_zone(mapping))
     if stamp is None:
         return {}, "unreadable timestamp"
     tag = normalise_tag(tag_text) if tag_text else None
@@ -354,6 +362,29 @@ def store_column(conn: sqlite3.Connection, guild_id: int, key: str, column: str 
     else:
         target[name] = column
     set_setting(conn, guild_id, "sheet_mapping", json.dumps(mapping))
+
+
+def store_zone(conn: sqlite3.Connection, guild_id: int, zone: str) -> None:
+    """Saves the timezone of the sheet and moves the times of the answers that were already read along with it.
+    Answers that were skipped as older than this cycle are looked at again."""
+    mapping = load_mapping(conn, guild_id)
+    old, new = get_timezone(sheet_zone(mapping)), get_timezone(zone)
+    started = cycle_start(conn, guild_id)
+    mapping["zone"] = zone
+    for key, imported_at in conn.execute(
+            "SELECT row_key, imported_at FROM minister_sheet_imports WHERE guild_id = ?", (guild_id,)).fetchall():
+        try:
+            stamp = datetime.fromisoformat(imported_at)
+        except (TypeError, ValueError):
+            continue
+        if started is not None and stamp < started:
+            conn.execute("DELETE FROM minister_sheet_imports WHERE guild_id = ? AND row_key = ?", (guild_id, key))
+        else:
+            moved = new.localize(stamp.astimezone(old).replace(tzinfo=None)).astimezone(timezone.utc)
+            conn.execute("UPDATE minister_sheet_imports SET imported_at = ? WHERE guild_id = ? AND row_key = ?",
+                         (moved.isoformat(), guild_id, key))
+    set_setting(conn, guild_id, "sheet_mapping", json.dumps(mapping))
+    conn.commit()
 
 
 def field_labels(conn: sqlite3.Connection, guild_id: int) -> list[str]:
@@ -718,6 +749,44 @@ class SheetLinkModal(discord.ui.Modal):
         await self.cog.link_entered(interaction, self.link.value, self.back)
 
 
+def zone_label(name: str) -> str:
+    """'Etc/GMT-3' reads like the opposite, so show 'UTC+3'."""
+    if name.startswith("Etc/GMT"):
+        offset = int(name[7:] or 0)
+        return f"UTC{-offset:+d}" if offset else "UTC"
+    return name
+
+
+def read_zone(text: str) -> str:
+    """The name to store for a typed timezone. Raises ValueError with a message for the user."""
+    name = text.strip()
+    try:
+        if name.upper().startswith("UTC"):
+            return utc_offset_zone_name(name)
+        return get_timezone(name).zone
+    except (pytz.exceptions.UnknownTimeZoneError, ValueError):
+        raise ValueError(f"I don't know the timezone `{name[:50]}`. Use UTC, UTC+3 or a name like Europe/Istanbul.")
+
+
+class SheetZoneModal(discord.ui.Modal):
+    def __init__(self, view):
+        super().__init__(title="Timezone of the Sheet", timeout=menu_timeout())
+        self.view = view
+        self.zone = discord.ui.TextInput(label="In Google Sheets: File > Settings", max_length=50,
+                                         placeholder="UTC, UTC+3 or Europe/Istanbul",
+                                         default=zone_label(sheet_zone(view.mapping)))
+        self.add_item(self.zone)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        view = self.view
+        try:
+            store_zone(view.cog.svs_conn, view.guild_id, read_zone(self.zone.value))
+        except ValueError as e:
+            await interaction.response.send_message(f"{theme.deniedIcon} {e}", ephemeral=True)
+            return
+        await view.show(interaction, view.page)
+
+
 class SheetSettingsView(LeaderView):
     def __init__(self, cog, guild_id: int, back, page: int = 0, notice: str | None = None):
         super().__init__(cog, timeout=menu_timeout())
@@ -748,6 +817,7 @@ class SheetSettingsView(LeaderView):
             specs = [("Previous", theme.prevIcon, self.previous_clicked, secondary, self.page == 0),
                      ("Next", theme.nextIcon, self.next_clicked, secondary, self.page >= self.pages - 1),
                      ("Change Link", theme.linkIcon, self.link_clicked, secondary, False),
+                     ("Timezone", theme.globeIcon, self.zone_clicked, secondary, False),
                      ("Remove Sheet", theme.trashIcon, self.remove_clicked, discord.ButtonStyle.danger, False)]
         else:
             specs = [("Set Link", theme.linkIcon, self.link_clicked, discord.ButtonStyle.success, False)]
@@ -779,6 +849,7 @@ class SheetSettingsView(LeaderView):
                 "doesn't ask for it.",
                 f"{theme.prevIcon} **Previous** {theme.nextIcon} **Next**", "└ Show the other columns to map.",
                 f"{theme.linkIcon} **Change Link**", "└ Use a different sheet.",
+                f"{theme.globeIcon} **Timezone**", "└ The timezone of the times in the sheet.",
                 f"{theme.trashIcon} **Remove Sheet**", "└ Stop importing from this sheet. Imported sign-ups stay.",
             ]
         if self.back is not None:
@@ -786,7 +857,7 @@ class SheetSettingsView(LeaderView):
         return lines
 
     def mapping_lines(self) -> list[str]:
-        lines = [f"**Sheet:** {self.url}", mapping_status(self.mapping, self.mode),
+        lines = [f"**Sheet:** {self.url}", f"**Timezone:** {zone_label(sheet_zone(self.mapping))}", mapping_status(self.mapping, self.mode),
                  f"Page {self.page + 1} of {self.pages}"]
         if len(self.headers) > MAX_HEADER_OPTIONS:
             lines.append(f"The sheet has {len(self.headers)} columns, the lists show the first {MAX_HEADER_OPTIONS}.")
@@ -817,6 +888,9 @@ class SheetSettingsView(LeaderView):
 
     async def link_clicked(self, interaction: discord.Interaction):
         await interaction.response.send_modal(SheetLinkModal(self.cog, self.guild_id, self.back))
+
+    async def zone_clicked(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(SheetZoneModal(self))
 
     async def remove_clicked(self, interaction: discord.Interaction):
         await interaction.response.defer()

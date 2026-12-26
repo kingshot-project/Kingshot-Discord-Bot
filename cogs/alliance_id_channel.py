@@ -494,17 +494,20 @@ class AllianceIDChannel(commands.Cog):
             settings = self.get_guild_settings(guild_id)
             if not settings['scan_enabled']:
                 continue
-            async for message in channel.history(limit=settings['scan_limit'], after=after):
-                if message.author.bot or any(reaction.me for reaction in message.reactions):
-                    continue
-                parsed = parse_id_post(message.content)
-                if parsed is None:
-                    if warn_invalid:
-                        await self.warn_invalid_format(message, alliance_id)
-                    continue
-                fid, given_name, given_level, given_kingdom = parsed
-                await self.process_fid(message, fid, alliance_id, given_kingdom, given_name=given_name,
-                                       given_level=given_level, batch=batch)
+            try:
+                async for message in channel.history(limit=settings['scan_limit'], after=after):
+                    if message.author.bot or any(reaction.me for reaction in message.reactions):
+                        continue
+                    parsed = parse_id_post(message.content)
+                    if parsed is None:
+                        if warn_invalid:
+                            await self.warn_invalid_format(message, alliance_id)
+                        continue
+                    fid, given_name, given_level, given_kingdom = parsed
+                    await self.process_fid(message, fid, alliance_id, given_kingdom, given_name=given_name,
+                                           given_level=given_level, batch=batch)
+            except Exception as e:
+                logger.error(f"ID channel: could not check channel {channel.id}: {e}")
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):

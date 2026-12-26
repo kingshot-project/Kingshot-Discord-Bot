@@ -12,6 +12,7 @@ from datetime import datetime
 import discord
 import ssl
 import logging
+from . import gift_redemption
 from .pimp_my_bot import theme
 from .browser_headers import get_headers
 
@@ -246,10 +247,13 @@ class GiftCodeAPI:
                                         self.logger.exception(f"Error deleting invalid code {invalid_code}: {e}")
 
                             new_codes = []
+                            deleted = gift_redemption.deleted_codes(self.cursor)
                             for code, date_obj in valid_codes:
                                 formatted_date = date_obj.strftime("%Y-%m-%d")
                                 prior = db_codes.get(code)
                                 if prior is None:
+                                    if code in deleted:
+                                        continue  # an admin deleted it here
                                     try:
                                         # First add as pending
                                         self.cursor.execute(
@@ -357,7 +361,6 @@ class GiftCodeAPI:
                                                     else:
                                                         embed_description += f"{theme.refreshIcon} **Auto-redemption** is not enabled\n"
                                                 elif is_valid is None:
-                                                    from . import gift_redemption
                                                     embed_description += f"{gift_redemption.PENDING_REVALIDATION_NOTICE}\n"
 
                                                 embed_description += f"{theme.lowerDivider}\n"
@@ -418,7 +421,6 @@ class GiftCodeAPI:
                                                 gift_operations = self.bot.get_cog('GiftOperations')
                                                 if gift_operations:
                                                     self.logger.info(f"Queueing auto-distribution for code {code} to {len(auto_alliances)} alliances")
-                                                    from . import gift_redemption
                                                     for alliance in auto_alliances:
                                                         try:
                                                             await gift_redemption.enqueue_redemption(

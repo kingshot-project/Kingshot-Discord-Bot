@@ -435,7 +435,8 @@ def _run_update_names(cog, text):
     return asyncio.run(go())
 
 
-def test_update_names_saves_signup_only_players(sync_dbs):
+def test_update_names_saves_signup_only_players(sync_dbs, monkeypatch):
+    monkeypatch.setattr(mm.PermissionManager, "get_admin_alliance_ids", staticmethod(lambda user_id, guild_id: ([], True)))
     svs, users, alliance = _dbs()
     _stored_user(1)
     cog, _ = _mk_cog(svs, users, alliance)

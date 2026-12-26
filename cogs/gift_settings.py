@@ -136,10 +136,7 @@ async def show_redemption_priority(cog, interaction: discord.Interaction):
     """Show the redemption priority management interface (global admin only)."""
     try:
         # Check global admin permission
-        cog.settings_cursor.execute("SELECT is_initial FROM admin WHERE id = ?", (interaction.user.id,))
-        admin_info = cog.settings_cursor.fetchone()
-
-        if not admin_info or admin_info[0] != 1:
+        if not PermissionManager.is_admin(interaction.user.id)[1]:
             error_msg = f"{theme.deniedIcon} Only global administrators can manage redemption priority."
             if interaction.response.is_done():
                 await interaction.followup.send(error_msg, ephemeral=True)

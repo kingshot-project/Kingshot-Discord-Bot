@@ -7,6 +7,7 @@ import logging
 from contextlib import closing
 from datetime import datetime
 
+from . import gift_redemption
 from .pimp_my_bot import theme, check_interaction_user, menu_timeout, confirm_timeout
 from .alliance_member_operations import AllianceSelectView
 from .permission_handler import PermissionManager
@@ -67,8 +68,7 @@ async def get_available_alliances(cog, interaction: discord.Interaction):
 
 
 async def create_gift_code(cog, interaction: discord.Interaction):
-    cog.settings_cursor.execute("SELECT 1 FROM admin WHERE id = ?", (interaction.user.id,))
-    if not cog.settings_cursor.fetchone():
+    if not PermissionManager.is_admin(interaction.user.id)[0]:
         await interaction.response.send_message(
             f"{theme.deniedIcon} You are not authorized to create gift codes.",
             ephemeral=True
@@ -235,6 +235,7 @@ async def delete_gift_code(cog, interaction: discord.Interaction):
                         try:
                             cog.cursor.execute("DELETE FROM gift_codes WHERE giftcode = ?", (selected_code,))
                             cog.cursor.execute("DELETE FROM user_giftcodes WHERE giftcode = ?", (selected_code,))
+                            gift_redemption.remember_deleted_code(cog, selected_code)
                             cog.conn.commit()
 
                             success_embed = discord.Embed(
@@ -512,7 +513,6 @@ class CreateGiftCodeModal(discord.ui.Modal):
                     # Re-check ASAP instead of waiting for the periodic loop.
                     self.cog.schedule_revalidation(code, "button")
 
-                    from . import gift_redemption
                     final_embed.title = f"{theme.warnIcon} Gift Code Added (Validating)"
                     final_embed.description = (
                         f"**Gift Code Details**\n{theme.upperDivider}\n"

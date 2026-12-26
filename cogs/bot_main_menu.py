@@ -212,7 +212,7 @@ class MainMenu(commands.Cog):
         """Entry to Alliances — pick an alliance to manage, or run a bulk
         action across alliances (gated by tier)."""
         try:
-            tier = PermissionManager.get_tier(interaction.user.id)
+            tier = PermissionManager.tier_with_roles(interaction.user.id, interaction.guild_id)
             if tier == TIER_NONE:
                 await interaction.response.send_message(
                     f"{theme.deniedIcon} You don't have admin permissions.",
@@ -372,7 +372,7 @@ class MainMenu(commands.Cog):
             else:
                 kingdom_line = f"{theme.globeIcon} **Kingdom:** _not set_"
 
-            tier = PermissionManager.get_tier(interaction.user.id)
+            tier = PermissionManager.tier_with_roles(interaction.user.id, interaction.guild_id)
             accessible, _ = PermissionManager.get_admin_alliances(
                 interaction.user.id, interaction.guild_id
             )

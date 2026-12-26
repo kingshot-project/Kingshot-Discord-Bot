@@ -1802,6 +1802,13 @@ class ImageResult:
     rows: dict = field(default_factory=dict)
 
 
+def without_total(rows: dict, total: int) -> dict:
+    """The player rows without the alliance total, which can get parsed as a row too."""
+    others = {damage: row for damage, row in rows.items() if damage != total}
+    # A real total is at least the sum of the players. A smaller one is the best player's own damage.
+    return rows if sum(others) > total else others
+
+
 @dataclass
 class EventGroup:
     """One bear event accumulated from one or more compatible screenshots."""
@@ -3122,14 +3129,20 @@ class BearTrack(commands.Cog):
     def can_manage_bear(self, interaction: discord.Interaction, alliance_id: int) -> bool:
         """Pure predicate (no message sent) — can this user manage this alliance's
         bear data? Used to gray/hide edit controls instead of denial ephemerals."""
-        is_admin, is_global = PermissionManager.is_admin(interaction.user.id)
-        if is_global:
+        return self._manages(interaction.user.id, interaction.guild_id if interaction.guild else 0, alliance_id)
+
+    @staticmethod
+    def _manages(user_id: int, guild_id: int, alliance_id: int) -> bool:
+        alliance_ids, is_global = PermissionManager.get_admin_alliance_ids(user_id, guild_id)
+        return is_global or alliance_id in alliance_ids
+
+    def _may_upload(self, message: discord.Message, alliance_id: int) -> bool:
+        if not self.get_bear_settings(alliance_id)["admin_only_add"]:
             return True
-        if is_admin:
-            alliance_ids, _ = PermissionManager.get_admin_alliance_ids(
-                interaction.user.id, interaction.guild_id if interaction.guild else 0)
-            return alliance_id in alliance_ids
-        return False
+        guild_id = message.guild.id if message.guild else 0
+        PermissionManager.cache_member_role_grant(
+            message.author.id, [role.id for role in getattr(message.author, "roles", [])], guild_id)
+        return self._manages(message.author.id, guild_id, alliance_id)
 
     # -------------------------------------------------------------------
     # Autocomplete helpers
@@ -3152,7 +3165,7 @@ class BearTrack(commands.Cog):
     async def hunting_trap_autocomplete(self, interaction: discord.Interaction, current: str):
         return [
             discord.app_commands.Choice(name=str(n), value=n)
-            for n in range(1, MAX_TRAPS + 1)
+            for n in range(1, MAX_TRAPS + 1) if str(n).startswith(current.strip())
         ]
 
     async def player_autocomplete(self, interaction: discord.Interaction, current: str):
@@ -3266,6 +3279,11 @@ class BearTrack(commands.Cog):
                 if not row:
                     return
                 alliance_id = int(row[0])
+
+            if not self._may_upload(message, alliance_id):
+                await message.channel.send(f"{theme.deniedIcon} Only admins can upload screenshots here.",
+                                           delete_after=20)
+                return
 
             self.alliance_cursor.execute(
                 "SELECT name FROM alliance_list WHERE alliance_id = ?", (alliance_id,)
@@ -3467,8 +3485,7 @@ class BearTrack(commands.Cog):
         dropped_events = [ev for ev in session.events if ev is not primary_event]
         dropped_screenshots = sum(ev.image_count for ev in dropped_events)
 
-        merged_rows = dict(primary_event.merged_rows)
-        merged_rows.pop(primary_event.damage_int, None)
+        merged_rows = without_total(primary_event.merged_rows, primary_event.damage_int)
         rows_sum = sum(r['damage'] for r in merged_rows.values())
         damage_int = primary_event.damage_int
         if rows_sum > damage_int:
@@ -3576,8 +3593,12 @@ class BearTrack(commands.Cog):
             )
             return
 
-        if not date:
-            date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        try:
+            day = datetime.strptime(date.strip(), "%Y-%m-%d") if date else datetime.now(timezone.utc)
+        except ValueError:
+            await interaction.response.send_message(f"{theme.deniedIcon} Date must be YYYY-MM-DD.", ephemeral=True)
+            return
+        date = day.strftime("%Y-%m-%d")
 
         self.alliance_cursor.execute(
             "SELECT name FROM alliance_list WHERE alliance_id = ?",
@@ -3655,7 +3676,8 @@ class BearTrack(commands.Cog):
             alliance_id=alliance_id,
             hunting_trap=hunting_trap,
             from_date=parsed_from,
-            to_date=parsed_to
+            to_date=parsed_to,
+            guild_id=interaction.guild_id,
         )
 
         embed, file = await self.data_submit.process_view(
@@ -3970,11 +3992,7 @@ class BearHuntReviewView(discord.ui.View):
         self.farm_roster = (self.cog.get_match_roster(self.farm_alliance_id)
                             if self.farm_alliance_id else [])
 
-        # Keep the raw OCR rows so re-targeting the slot can re-derive cleanly
-        # (a bumped slot must not carry the other slot's merged-in players).
-        self._ocr_rows = list(rows)
-        self.rows = [self._enrich_row(r)
-                     for r in self._merge_existing_rows(rows, existing_rows or [])]
+        self.rows = self._with_saved_rows(rows, existing_rows or [])
         self._resolve_unique_assignments()
         self._sort_rows()
         self._build_components()
@@ -3992,22 +4010,18 @@ class BearHuntReviewView(discord.ui.View):
         return False
 
     def _recheck_existing(self):
-        """Refresh the edit-in-place target for the current date+slot (banner + save)."""
-        self.existing_hunt_id, _ = self.data_submit._load_existing_hunt(
+        """After the date or trap changed: drops the players of the hunt that was saved there
+        and adds the ones of the hunt that is saved here, so saving never loses any."""
+        self.existing_hunt_id, saved_rows = self.data_submit._load_existing_hunt(
             self.alliance_id, self.hunt_meta['date'], self.hunt_meta['hunting_trap'])
-
-    def _apply_slot_change(self, new_slot):
-        """Re-target to a different logical slot: re-check the existing hunt for
-        the new slot and re-derive rows from the raw OCR rows, so bumping an
-        OCR-default of 1 to a farm slot 3 can't overwrite trap 1 or drag its
-        players along."""
-        self.hunt_meta['hunting_trap'] = new_slot
-        existing_hunt_id, existing_rows = self.data_submit._load_existing_hunt(
-            self.alliance_id, self.hunt_meta['date'], new_slot)
-        self.existing_hunt_id = existing_hunt_id
-        self.rows = [self._enrich_row(r)
-                     for r in self._merge_existing_rows(self._ocr_rows, existing_rows or [])]
+        own_rows = [{**row, 'name': row.get('read_name', row['name'])} for row in self.rows if not row.get('saved')]
+        self.rows = self._with_saved_rows(own_rows, saved_rows or [])
         self.page = 0
+
+    def _with_saved_rows(self, rows, saved_rows) -> list:
+        """The rows merged with the players of the hunt that is already saved."""
+        return [r if r.get('status') == 'manual' else self._enrich_row(r)
+                for r in self._merge_existing_rows(rows, saved_rows)]
 
     async def _notify_tracker_submit(self):
         # Cleanup must never break submit UX.
@@ -4042,6 +4056,8 @@ class BearHuntReviewView(discord.ui.View):
             'candidates': candidates,
             'status': status,
             'matched_source': None,
+            'read_name': raw_row.get('read_name', raw_row.get('name') or ''),  # before a saved row's name replaced it
+            'saved': raw_row.get('saved', False),  # only the saved hunt had it
         }
 
     def _merge_existing_rows(self, new_rows, old_rows):
@@ -4072,14 +4088,14 @@ class BearHuntReviewView(discord.ui.View):
             old = take(by_dmg.get(int(n.get('damage') or 0), []))
             if old is None and n.get('rank') is not None:
                 old = take(by_rank.get(n['rank'], []))
-            row = dict(n)
+            row = {**n, 'read_name': n.get('name') or ''}
             if old is not None and score(old['name']) > score(n.get('name')):
                 row['name'] = old['name']
             merged.append(row)
         # Players only the previous submission had (the new upload missed them).
         for o in old_rows:
             if id(o) not in used:
-                merged.append({'name': o['name'], 'damage': o['damage'], 'rank': o.get('rank')})
+                merged.append({'name': o['name'], 'damage': o['damage'], 'rank': o.get('rank'), 'saved': True})
         return merged
 
     def _resolve_unique_assignments(self):
@@ -4436,7 +4452,8 @@ class BearHuntReviewView(discord.ui.View):
             return
         new_slot = int(interaction.data['values'][0])
         if new_slot != self.hunt_meta.get('hunting_trap'):
-            self._apply_slot_change(new_slot)
+            self.hunt_meta['hunting_trap'] = new_slot
+            self._recheck_existing()
         await self.refresh(interaction)
 
     async def _on_edit_header(self, interaction):
@@ -4630,8 +4647,7 @@ class BearHuntReviewView(discord.ui.View):
             )
             return
 
-        # Strip the alliance-total damage so it doesn't merge as a row.
-        new_rows_by_damage.pop(new_total, None)
+        new_rows_by_damage = without_total(new_rows_by_damage, new_total)
 
         proposal = self._build_retry_proposal(
             new_rows_by_damage, new_trap, new_rallies, new_total,
@@ -4656,7 +4672,7 @@ class BearHuntReviewView(discord.ui.View):
         strong_statuses = {'auto', 'manual'}
         existing_by_damage = {r['damage']: r for r in self.rows}
         rows_to_add = []
-        rows_to_upgrade = []  # (idx_in_self_rows, new_row, existing_row)
+        rows_to_upgrade = []  # (new_row, existing_row)
         for dmg, new_row in new_rows_by_damage.items():
             existing = existing_by_damage.get(dmg)
             if existing is None:
@@ -4667,8 +4683,7 @@ class BearHuntReviewView(discord.ui.View):
             existing_score = name_match_score(existing.get('name') or '', self.roster)
             new_score = name_match_score(new_row.get('name') or '', self.roster)
             if new_score > existing_score and new_score >= MATCH_LIKELY_MIN:
-                idx = self.rows.index(existing)
-                rows_to_upgrade.append((idx, new_row, existing))
+                rows_to_upgrade.append((new_row, existing))
         hunt_meta_updates = {}
         if not self.hunt_meta.get('hunting_trap') and new_trap and new_trap.isdigit():
             hunt_meta_updates['hunting_trap'] = int(new_trap)
@@ -4683,10 +4698,12 @@ class BearHuntReviewView(discord.ui.View):
         }
 
     def _apply_retry_proposal(self, proposal):
-        # Upgrades first — captured indices into self.rows must still be valid.
+        # The review can have changed while the proposal was open: rows that are gone or matched by now stay so.
         rows_upgraded = 0
-        for idx, new_row, _existing in proposal['rows_to_upgrade']:
-            existing = self.rows[idx]
+        for new_row, existing in proposal['rows_to_upgrade']:
+            idx = next((i for i, row in enumerate(self.rows) if row is existing), None)
+            if idx is None or existing['status'] in ('auto', 'manual'):
+                continue
             self.rows[idx] = self._enrich_row({
                 **new_row,
                 'rank': existing.get('rank'),
@@ -4694,7 +4711,10 @@ class BearHuntReviewView(discord.ui.View):
             rows_upgraded += 1
         # Then append new rows.
         rows_added = 0
+        shown = {row['damage'] for row in self.rows}
         for new_row in proposal['rows_to_add']:
+            if new_row['damage'] in shown:
+                continue
             self.rows.append(self._enrich_row({**new_row, 'rank': None}))
             rows_added += 1
         # Hunt meta is additive (only fills empty fields).
@@ -4733,7 +4753,7 @@ class BearHuntReviewView(discord.ui.View):
                 f"{theme.refreshIcon} **{n_up}** match"
                 f"{'es' if n_up != 1 else ''} upgraded:"
             )
-            for _idx, new_row, old in proposal['rows_to_upgrade'][:3]:
+            for new_row, old in proposal['rows_to_upgrade'][:3]:
                 old_name = (old.get('name') or '').strip() or '(unreadable)'
                 new_name = (new_row.get('name') or '').strip() or '(unreadable)'
                 lines.append(f"  • `{old_name}` → `{new_name}`")
@@ -4878,9 +4898,7 @@ class EditHeaderModal(discord.ui.Modal):
             'event_time': event_time,
         }
         # Keep the edit-in-place target and rows honest when the slot/date move.
-        if trap != old_trap:
-            self.review_view._apply_slot_change(trap)
-        elif date_norm != old_date:
+        if (trap, date_norm) != (old_trap, old_date):
             self.review_view._recheck_existing()
         await self.review_view.refresh(interaction)
 
@@ -5075,6 +5093,7 @@ class BearMenuView(discord.ui.View):
             data_submit=self.cog.data_submit,
             cog=self.cog,
             original_user_id=self.original_user_id,
+            guild_id=interaction.guild_id,
         )
 
         embed = _bear_viewer_embed()
@@ -5092,7 +5111,7 @@ class BearMenuView(discord.ui.View):
                 ephemeral=True
             )
             return
-        view = BearChannelSetupView(cog=self.cog, original_user_id=self.original_user_id)
+        view = BearChannelSetupView(cog=self.cog, original_user_id=self.original_user_id, guild_id=interaction.guild_id)
         await safe_edit_message(
             interaction, embed=view._build_embed(), view=view, content=None,
         )
@@ -5108,7 +5127,7 @@ class BearMenuView(discord.ui.View):
                 ephemeral=True
             )
             return
-        view = BearFarmLinkView(cog=self.cog, original_user_id=self.original_user_id)
+        view = BearFarmLinkView(cog=self.cog, original_user_id=self.original_user_id, guild_id=interaction.guild_id)
         await safe_edit_message(interaction, embed=view._build_embed(), view=view, content=None)
 
     @discord.ui.button(label="Settings", style=discord.ButtonStyle.secondary, emoji=theme.settingsIcon, row=2)
@@ -5124,7 +5143,7 @@ class BearMenuView(discord.ui.View):
             )
             return
 
-        view = BearSettingsView(cog=self.cog, original_user_id=self.original_user_id)
+        view = BearSettingsView(cog=self.cog, original_user_id=self.original_user_id, guild_id=interaction.guild_id)
         embed = view._build_embed()
         await safe_edit_message(interaction, embed=embed, view=view, content=None)
 
@@ -5146,11 +5165,12 @@ class BearMenuView(discord.ui.View):
 # ---------------------------------------------------------------------------
 
 class AllianceSelect(discord.ui.Select):
-    def __init__(self, parent_view, options: list[discord.SelectOption], action: str):
+    def __init__(self, parent_view, action: str):
         self.parent_view = parent_view
         self.action = action
-        for opt in options:
-            opt.default = (parent_view.alliance_id is not None and int(opt.value) == parent_view.alliance_id)
+        self.all_options = alliance_options(
+            parent_view.cog, parent_view.original_user_id, parent_view.guild_id, action, parent_view.alliance_id)
+        options = options_page(self.all_options, parent_view.alliance_page)
 
         super().__init__(
             placeholder="Select an alliance",
@@ -5163,7 +5183,16 @@ class AllianceSelect(discord.ui.Select):
         if not await check_interaction_user(interaction, self.parent_view.original_user_id):
             return
         try:
-            new_alliance_id = int(self.values[0])
+            value = self.values[0]
+            if value.startswith(PAGE_VALUE):
+                self.parent_view.alliance_page = int(value.removeprefix(PAGE_VALUE))
+                self.options = options_page(self.all_options, self.parent_view.alliance_page)
+                await interaction.response.edit_message(view=self.parent_view)
+                return
+            if value == "__none__":
+                await interaction.response.defer()
+                return
+            new_alliance_id = int(value)
 
             allowed = await self.parent_view.cog.check_bear_permission(
                 interaction, new_alliance_id, self.action
@@ -5174,7 +5203,7 @@ class AllianceSelect(discord.ui.Select):
             self.parent_view.alliance_id = new_alliance_id
 
             for opt in self.options:
-                opt.default = (int(opt.value) == self.parent_view.alliance_id)
+                opt.default = opt.value == str(self.parent_view.alliance_id)
 
             if hasattr(self.parent_view, "on_alliance_selected"):
                 await self.parent_view.on_alliance_selected(interaction)
@@ -5193,12 +5222,29 @@ class AllianceSelect(discord.ui.Select):
                 pass
 
 
-def build_alliance_options(alliance_conn) -> list[discord.SelectOption]:
-    """Build alliance select options from DB."""
-    cursor = alliance_conn.cursor()
-    cursor.execute("SELECT alliance_id, name FROM alliance_list ORDER BY name ASC LIMIT 25")
-    rows = cursor.fetchall()
-    return [discord.SelectOption(label=name, value=str(aid)) for aid, name in rows]
+def alliance_options(cog, user_id: int, guild_id: int | None, action: str,
+                     picked: int | None = None) -> list[discord.SelectOption]:
+    """The alliances whose bear data this user may "manage" or "view"."""
+    managed = PermissionManager.get_admin_alliances(user_id, guild_id)[0]
+    if action == "view":
+        managed_ids = {alliance_id for alliance_id, _ in managed}
+        managed = [(alliance_id, name) for alliance_id, name in PermissionManager.list_alliances()
+                   if alliance_id in managed_ids or not cog.get_bear_settings(alliance_id)["admin_only_view"]]
+    return [discord.SelectOption(label=name[:100], value=str(alliance_id), default=alliance_id == picked)
+            for alliance_id, name in managed]
+
+
+PAGE_VALUE = "page:"
+
+
+def options_page(options: list[discord.SelectOption], page: int) -> list[discord.SelectOption]:
+    """What a dropdown shows of a long list: 24 options and one that turns the page."""
+    if len(options) <= 25:
+        return options
+    pages = -(-len(options) // 24)
+    page %= pages
+    return options[page * 24:(page + 1) * 24] + [discord.SelectOption(
+        label=f"More alliances (page {page + 1} of {pages})", value=f"{PAGE_VALUE}{page + 1}", emoji=theme.nextIcon)]
 
 
 class BearFarmLinkView(discord.ui.View):
@@ -5206,10 +5252,12 @@ class BearFarmLinkView(discord.ui.View):
     roster becomes a fallback match pool for the main alliance's bear OCR. Damage
     still rolls up to the main alliance."""
 
-    def __init__(self, cog, original_user_id):
+    def __init__(self, cog, original_user_id, guild_id=None):
         super().__init__(timeout=menu_timeout())
         self.cog = cog
         self.original_user_id = original_user_id
+        self.guild_id = guild_id
+        self.main_page = self.farm_page = 0
         self.main_alliance_id = None
         self._build_components()
 
@@ -5242,12 +5290,11 @@ class BearFarmLinkView(discord.ui.View):
 
     def _build_components(self):
         self.clear_items()
-        options = build_alliance_options(self.cog.alliance_conn)
 
-        main_opts = [discord.SelectOption(
-            label=o.label, value=o.value,
-            default=(self.main_alliance_id is not None and int(o.value) == self.main_alliance_id))
-            for o in options]
+        def options(picked):
+            return alliance_options(self.cog, self.original_user_id, self.guild_id, "manage", picked)
+
+        main_opts = options_page(options(self.main_alliance_id), self.main_page)
         main_select = discord.ui.Select(
             placeholder="Main alliance…",
             options=main_opts or [discord.SelectOption(label="No alliances", value="__none__")],
@@ -5257,10 +5304,8 @@ class BearFarmLinkView(discord.ui.View):
 
         if self.main_alliance_id is not None:
             cur_farm = get_farm_link(self.main_alliance_id)
-            farm_opts = [discord.SelectOption(
-                label=o.label, value=o.value,
-                default=(cur_farm is not None and int(o.value) == cur_farm))
-                for o in options if int(o.value) != self.main_alliance_id]
+            farm_opts = options_page(
+                [o for o in options(cur_farm) if o.value != str(self.main_alliance_id)], self.farm_page)
             farm_select = discord.ui.Select(
                 placeholder="Farm alliance…",
                 options=farm_opts or [discord.SelectOption(label="No other alliances", value="__none__")],
@@ -5288,6 +5333,11 @@ class BearFarmLinkView(discord.ui.View):
             return
         val = interaction.data['values'][0]
         if val == "__none__":
+            await interaction.response.defer()
+            return
+        if val.startswith(PAGE_VALUE):
+            self.main_page = int(val.removeprefix(PAGE_VALUE))
+            await self._refresh(interaction)
             return
         mid = int(val)
         if not await self.cog.check_bear_permission(interaction, mid, "manage"):
@@ -5299,7 +5349,9 @@ class BearFarmLinkView(discord.ui.View):
         if not await check_interaction_user(interaction, self.original_user_id):
             return
         val = interaction.data['values'][0]
-        if val == "__none__":
+        if val.startswith(PAGE_VALUE):
+            self.farm_page = int(val.removeprefix(PAGE_VALUE))
+            await self._refresh(interaction)
             return
         set_farm_link(self.main_alliance_id, int(val))
         await self._refresh(interaction)
@@ -5331,8 +5383,11 @@ class BearDamageView(discord.ui.View):
 
     def __init__(self, data_submit, *, cog, original_user_id,
                  alliance_id: int | None = None, hunting_trap: int | None = None,
-                 from_date: date | None = None, to_date: date | None = None):
+                 from_date: date | None = None, to_date: date | None = None,
+                 guild_id: int | None = None):
         super().__init__(timeout=menu_timeout())
+        self.guild_id = guild_id
+        self.alliance_page = 0
         self.data_submit = data_submit
         self.cog = cog
         self.original_user_id = original_user_id
@@ -5373,10 +5428,7 @@ class BearDamageView(discord.ui.View):
 
     def _build_components(self):
         self.clear_items()
-        options = build_alliance_options(self.cog.alliance_conn)
-        for opt in options:
-            opt.default = (int(opt.value) == (self.alliance_id or 0))
-        self.add_item(AllianceSelect(self, options, action="view"))
+        self.add_item(AllianceSelect(self, action="view"))
 
         # Only show a button per trap slot that actually has data; a lone slot
         # needs no "All Traps" toggle. Snap the selection to a real slot so the
@@ -6311,6 +6363,14 @@ def _write_match_to_row(view, *, row_id, fid, nick, damage, rank, raw_name=None,
         return False
 
 
+def _write_numbers_to_row(view, row_id, damage, rank):
+    if getattr(view, "hunt_id", None) is None:
+        view.rows[row_id].update(damage=damage, rank=rank)
+        return
+    view.cog.bear_cursor.execute("UPDATE bear_player_damage SET damage=?, rank=? WHERE id=?", (damage, rank, row_id))
+    view.cog.bear_conn.commit()
+
+
 def _fid_in_hunt(view, fid) -> bool:
     """True if any row of the current hunt already holds this fid."""
     if getattr(view, "hunt_id", None) is None:  # live pre-save review — in-memory rows
@@ -6392,6 +6452,11 @@ async def _resolve_and_apply(interaction, view, *, row_id, text, damage, rank, r
     # Name entered — fuzzy-match the roster only (can't API-lookup by name).
     fid, nick, _ = _resolve_player(text, view.roster, force_name=forced_name)
     if fid is None:
+        if row_id is not None and raw == (current_name or "").strip():
+            # The name wasn't touched: the player stays unmatched, only the numbers change.
+            _write_numbers_to_row(view, row_id, damage, rank)
+            await view.refresh(interaction)
+            return
         await interaction.response.send_message(
             f"{theme.deniedIcon} No roster match for `{text}`. Enter the player's **ID** "
             f"to look them up and add them.", ephemeral=True)
@@ -6907,17 +6972,18 @@ class PlayerHistoryView(discord.ui.View):
 # ---------------------------------------------------------------------------
 
 class BearSettingsView(discord.ui.View):
-    def __init__(self, cog, original_user_id):
+    def __init__(self, cog, original_user_id, guild_id=None):
         super().__init__(timeout=menu_timeout())
         self.cog = cog
         self.original_user_id = original_user_id
+        self.guild_id = guild_id
+        self.alliance_page = 0
         self.alliance_id: int | None = None
         self._build_components()
 
     def _build_components(self):
         self.clear_items()
-        options = build_alliance_options(self.cog.alliance_conn)
-        self.add_item(AllianceSelect(self, options, action="manage"))
+        self.add_item(AllianceSelect(self, action="manage"))
 
         has_alliance = self.alliance_id is not None
         settings = self.cog.get_bear_settings(self.alliance_id) if has_alliance else {}
@@ -7423,19 +7489,18 @@ class BearChannelSetupView(discord.ui.View):
     how to read the screenshots. Operational settings live in
     `BearSettingsView`."""
 
-    def __init__(self, cog, original_user_id):
+    def __init__(self, cog, original_user_id, guild_id=None):
         super().__init__(timeout=menu_timeout())
         self.cog = cog
         self.original_user_id = original_user_id
+        self.guild_id = guild_id
+        self.alliance_page = 0
         self.alliance_id: int | None = None
         self._build_components()
 
     def _build_components(self):
         self.clear_items()
-        opts = build_alliance_options(self.cog.alliance_conn)
-        for opt in opts:
-            opt.default = (int(opt.value) == (self.alliance_id or 0))
-        self.add_item(AllianceSelect(self, opts, action="manage"))
+        self.add_item(AllianceSelect(self, action="manage"))
 
         has_alliance = self.alliance_id is not None
 

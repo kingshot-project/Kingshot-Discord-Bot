@@ -227,9 +227,9 @@ class NotificationSchedule(commands.Cog):
                         # Check if we're crossing the 6-hour or 1-hour threshold
                         crossing_threshold = False
 
-                        if 6.0 < time_until <= 6.083:  # Just crossed 6-hour threshold
+                        if 5.9 <= time_until < 6.0:  # Just crossed 6-hour threshold
                             crossing_threshold = True
-                        elif 1.0 < time_until <= 1.083:  # Just crossed 1-hour threshold
+                        elif 0.9 <= time_until < 1.0:  # Just crossed 1-hour threshold
                             crossing_threshold = True
 
                         if crossing_threshold:
@@ -434,6 +434,13 @@ class NotificationSchedule(commands.Cog):
             if not new_channel.permissions_for(new_channel.guild.me).send_messages:
                 return (False, "Bot doesn't have permission to send messages in the new channel!")
 
+            self.cursor.execute("""
+                SELECT 1 FROM notification_schedule_boards
+                WHERE guild_id = ? AND channel_id = ? AND board_type = ? AND target_channel_id IS ?
+            """, (guild_id, new_channel_id, board_type, target_channel_id))
+            if self.cursor.fetchone():
+                return (False, "That channel already has the same board.")
+
             # Generate embed
             settings = {
                 'max_events': max_events,
@@ -463,6 +470,15 @@ class NotificationSchedule(commands.Cog):
                 except Exception:
                     pass
 
+            # Update database
+            self.cursor.execute("""
+                UPDATE notification_schedule_boards
+                SET channel_id = ?, message_id = ?, last_updated = ?
+                WHERE id = ?
+            """, (new_channel_id, new_message.id, datetime.now(pytz.UTC).isoformat(), board_id))
+
+            self.conn.commit()
+
             # Delete old message
             try:
                 old_channel = self.bot.get_channel(old_channel_id)
@@ -478,20 +494,12 @@ class NotificationSchedule(commands.Cog):
             except Exception:
                 pass  # Old message already deleted
 
-            # Update database
-            self.cursor.execute("""
-                UPDATE notification_schedule_boards
-                SET channel_id = ?, message_id = ?, last_updated = ?
-                WHERE id = ?
-            """, (new_channel_id, new_message.id, datetime.now(pytz.UTC).isoformat(), board_id))
-
-            self.conn.commit()
-
             self.logger.info(f"[SCHEDULE] Board moved - ID: {board_id}, From: {old_channel_id}, To: {new_channel_id}")
 
             return (True, None)
 
         except Exception as e:
+            self.conn.rollback()
             self.logger.error(f"[SCHEDULE] Failed to move board - ID: {board_id}, Error: {e}")
             print(f"[ERROR] Failed to move schedule board: {e}")
             traceback.print_exc()

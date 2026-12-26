@@ -92,11 +92,12 @@ class PermissionManager:
         user_is_server_tier = (user_id in PermissionManager._admin_map()) and not user_assigned
         # Role server-tier is guild-scoped: only when the cached grant came from this guild.
         role_server = rg["server"] and rg.get("guild_id") == guild_id
+        alliance_ids = set(user_assigned) | set(rg["alliance_ids"])
         if role_server or user_is_server_tier:
             with closing(sqlite3.connect(PermissionManager.ALLIANCE_DB)) as adb:
-                return [r[0] for r in adb.execute(
-                    "SELECT alliance_id FROM alliance_list WHERE discord_server_id = ?", (guild_id,)).fetchall()], False
-        return sorted(set(user_assigned) | set(rg["alliance_ids"])), False
+                alliance_ids.update(r[0] for r in adb.execute(
+                    "SELECT alliance_id FROM alliance_list WHERE discord_server_id = ?", (guild_id,)))
+        return sorted(alliance_ids), False
 
     @staticmethod
     def get_admin_alliances(user_id: int, guild_id: int) -> Tuple[List[Tuple], bool]:
@@ -265,6 +266,19 @@ class PermissionManager:
         return TIER_ALLIANCE if alliance_count else TIER_SERVER
 
     @staticmethod
+    def tier_with_roles(user_id: int, guild_id: int | None) -> str:
+        """The highest tier from the user's own permission and the admin roles they have on this server."""
+        role = PermissionManager._cached_role_grant(user_id) or {}
+        own = PermissionManager.get_tier(user_id)
+        if own in (TIER_OWNER, TIER_GLOBAL):
+            return own
+        if role.get("is_global"):
+            return TIER_GLOBAL
+        if own == TIER_SERVER or (role.get("server") and role["guild_id"] == guild_id):
+            return TIER_SERVER
+        return TIER_ALLIANCE if role.get("alliance_ids") else own
+
+    @staticmethod
     def add_admin(user_id: int, *, tier: str, alliance_ids: Optional[List[int]] = None) -> None:
         """Insert a new admin at the given tier. If no owner exists yet
         (brand-new install), the first admin gets is_owner=1 automatically."""
@@ -341,6 +355,20 @@ class PermissionManager:
             cur.execute("DELETE FROM adminserver WHERE admin = ?", (user_id,))
             cur.execute("DELETE FROM admin WHERE id = ?", (user_id,))
             db.commit()
+
+    @staticmethod
+    def forget_alliance(alliance_id: int) -> None:
+        """Takes a deleted alliance off every admin and role. Whoever managed nothing else loses access,
+        because an admin without an assigned alliance counts as a Server Admin."""
+        with closing(sqlite3.connect(PermissionManager.SETTINGS_DB, timeout=30.0)) as db, db:
+            for admins, key, assigned, owner in (("admin", "id", "adminserver", "admin"),
+                                                 ("admin_role", "role_id", "adminserver_role", "role_id")):
+                holders = db.execute(f"SELECT {owner} FROM {assigned} WHERE alliances_id = ?", (alliance_id,)).fetchall()
+                db.execute(f"DELETE FROM {assigned} WHERE alliances_id = ?", (alliance_id,))
+                db.executemany(f"DELETE FROM {admins} WHERE {key} = ? AND is_initial = 0 "
+                               f"AND {key} NOT IN (SELECT {owner} FROM {assigned})", holders)
+        PermissionManager._admin_cache = None
+        PermissionManager._bust_role_cache()
 
     @staticmethod
     def claim_owner(user_id: int) -> bool:

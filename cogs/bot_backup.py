@@ -20,6 +20,8 @@ from .bot_backup_import import show_import_menu
 
 logger = logging.getLogger('bot')
 
+MAX_DM_MB = 10  # Discord's limit for a file from a bot
+
 class BackupOperations(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -136,9 +138,6 @@ class BackupOperations(commands.Cog):
         
         if space_info['free_mb'] < required_space:
             return False, f"Insufficient disk space. Need {required_space:.1f}MB, have {space_info['free_mb']:.1f}MB"
-        
-        if not save_locally and estimated_size > 24: # Check if backup would exceed Discord's 25MB limit for DM
-            return False, f"Backup too large for Discord ({estimated_size:.1f}MB > 24MB limit)"
         
         return True, "OK"
 
@@ -375,7 +374,9 @@ class BackupOperations(commands.Cog):
 
                     # Check file size before sending
                     file_size = os.path.getsize(temp_filepath)
-                    if file_size > 24 * 1024 * 1024:
+                    if file_size > MAX_DM_MB * 1024 * 1024:
+                        logger.error(f"Backup is too large for a DM: {file_size / 1024 / 1024:.1f} MB, "
+                                     f"Discord allows {MAX_DM_MB} MB")
                         return None
                     
                     try: # Send to user via DM
@@ -476,7 +477,7 @@ class BackupView(discord.ui.View):
                 f"Choose how you want to receive your backup:\n\n"
                 f"**{theme.messageIcon} Direct Message**\n"
                 f"• Sent to your DMs\n"
-                f"• Limited to 24MB (Discord limit)\n"
+                f"• Limited to {MAX_DM_MB} MB (Discord limit)\n"
                 f"• Expires in 30 days\n\n"
                 f"**{theme.saveIcon} Save Locally**\n"
                 f"• Saved to server's backup folder\n"

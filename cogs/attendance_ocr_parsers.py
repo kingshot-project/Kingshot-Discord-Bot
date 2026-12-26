@@ -13,7 +13,7 @@ from typing import Optional
 
 import discord
 
-from .pimp_my_bot import theme, menu_timeout
+from .pimp_my_bot import count_text, theme, menu_timeout
 from .permission_handler import can_edit_upload
 from . import alliance_power_changes
 
@@ -1580,6 +1580,7 @@ class OcrUploadSession:
         self.known_total_images = 0
         self.processed_images = 0
         self.current_image_idx: Optional[int] = None
+        self.unread_images: list[str] = []
         self.current_phase: Optional[str] = None   # 'ocr' or 'fallback'
         self.current_lang: Optional[str] = None
 
@@ -1718,6 +1719,7 @@ class OcrUploadSession:
                 f"{theme.upperDivider}\n"
                 f"**{theme.userIcon} Uploader:** <@{self.uploader_id}>\n"
                 f"{progress_line}"
+                f"{f'{theme.warnIcon} {self.unread_text()}{chr(10)}' if self.unread_images else ''}"
                 f"{self.extra_progress_lines()}"
                 f"{theme.lowerDivider}\n"
             ),
@@ -1727,6 +1729,10 @@ class OcrUploadSession:
         if onnx_lifecycle.LOW_MEM_MODE and self.current_image_idx is not None:
             embed.set_footer(text="Please wait, this can take a while...")
         return embed
+
+    def unread_text(self) -> str:
+        names = ", ".join(f"`{name[:40]}`" for name in self.unread_images[:5])
+        return f"{count_text(len(self.unread_images), 'screenshot')} couldn't be read, upload again: {names}"
 
     async def _phase_callback(self, phase: str, lang: str):
         """Update the live OCR phase/language so the progress embed shows which language pass is running."""
@@ -1961,7 +1967,9 @@ class PowerRankingsSession(OcrUploadSession):
                 rows, _text = await ocr_value_rows(
                     data, roster=roster, alliance_id=self.alliance_id,
                     parse=_parse_power_rows, progress_callback=self._phase_callback)
-            except Exception:
+            except Exception as e:
+                logger.warning(f"Attendance OCR: could not read {att.filename}: {e}")
+                self.unread_images.append(att.filename)
                 self.processed_images += 1
                 continue
             # Dedup by value + overlapping name (keep distinct same-power players).
@@ -2076,7 +2084,9 @@ class _PointsSession(OcrUploadSession):
                 blocks = await bear_track.ocr_bytes_with_boxes(
                     data, lang=bear_track.DEFAULT_OCR_LANG)
                 text = " ".join(t for t, _ in blocks)
-            except Exception:
+            except Exception as e:
+                logger.warning(f"Attendance OCR: could not read {att.filename}: {e}")
+                self.unread_images.append(att.filename)
                 self.processed_images += 1
                 continue
 
@@ -2244,7 +2254,7 @@ class _PointsSession(OcrUploadSession):
                 continue
             if not fid and name_key in seen_names:
                 continue
-            merged.append({"name": r.get("name") or "", "value": int(r.get("value") or 0)})
+            merged.append(dict(r))  # with the member it was matched to, and present or absent
         self.result_rows = merged
 
     def _merge_open_registration(self, existing: dict):
@@ -2261,10 +2271,7 @@ class _PointsSession(OcrUploadSession):
             self.detected_legion = existing.get("event_subtype")
 
         if not self.registered_rows:
-            self.registered_rows = [
-                {"name": r.get("name") or "", "value": int(r.get("value") or 0)}
-                for r in existing.get("registered_rows", [])
-            ]
+            self.registered_rows = [dict(r) for r in existing.get("registered_rows", [])]
 
 
 class FoundryBattleSession(_PointsSession):
@@ -2336,7 +2343,9 @@ class AllianceShowdownSession(OcrUploadSession):
                 rows, text = await ocr_value_rows(
                     data, roster=roster, alliance_id=self.alliance_id,
                     progress_callback=self._phase_callback)
-            except Exception:
+            except Exception as e:
+                logger.warning(f"Attendance OCR: could not read {att.filename}: {e}")
+                self.unread_images.append(att.filename)
                 self.processed_images += 1
                 continue
             if self.detected_date is None:

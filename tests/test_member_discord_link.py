@@ -222,7 +222,7 @@ def test_picker_is_prefilled_and_links_the_selected_governor(roster, svs, monkey
     _select(view)
     assert _discord_button(view).disabled
     _select(view, 1, 2)
-    assert _discord_button(view).disabled
+    assert _discord_button(view).label == "Unlink (2)"
 
     opened = asyncio.run(_open(view, 1))
     picker = opened["messages"][-1][1]["view"]

@@ -169,3 +169,10 @@ def clear_discord_user(conn: sqlite3.Connection, fid: int,
         _write_user_link(conn, fid, None, None, clear=True)
         conn.commit()
     return CLEARED
+
+
+def clear_discord_users(fids) -> None:
+    """Remove the Discord link from several players."""
+    with users_db() as conn, signup_db() as svs:
+        for fid in fids:
+            clear_discord_user(conn, fid, svs_conn=svs)

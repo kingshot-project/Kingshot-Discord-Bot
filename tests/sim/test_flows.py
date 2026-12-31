@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from sim_harness import SETTINGS_TITLE, labels, modal_fields, title
+from sim_harness import ALLIANCE_ID, SETTINGS_TITLE, labels, modal_fields, title
 
 pytestmark = pytest.mark.asyncio
 
@@ -226,6 +226,49 @@ async def test_selected_members_are_named_up_to_the_removal_prompt(sim):
     confirm = await sim.click(sim.current(members), "Remove (1)")
     prompt = confirm.screen[0].embeds[0].description
     assert "Remove **1 member** from **Test Alliance**?\n• Frosty (`10001`)" in prompt
+
+
+def _links():
+    with closing(sqlite3.connect("db/users.sqlite")) as db:
+        return dict(db.execute("SELECT fid, discord_id FROM users"))
+
+
+async def test_discord_links_of_several_members_are_removed_at_once(sim):
+    from cogs.minister_signup import get_player, upsert_player
+    from cogs.pimp_my_bot import theme
+    with closing(sqlite3.connect("db/users.sqlite")) as db, db:
+        db.execute("UPDATE users SET discord_id = 100 WHERE fid IN (10001, 10002)")
+    with closing(sqlite3.connect("db/svs.sqlite")) as svs:
+        upsert_player(svs, 10001, discord_id=100)
+        svs.commit()
+    with closing(sqlite3.connect("db/settings.sqlite")) as db, db:
+        db.execute("INSERT INTO alliance_logs VALUES (?, ?)", (ALLIANCE_ID, sim.channel.id))
+    alliances = await sim.walk("Alliances")
+    hub = await sim.select(alliances, f"{theme.allianceIcon} Pick an alliance to manage…", "Test Alliance")
+    members = (await sim.click(hub.screen[0], "Manage Members")).screen[0]
+    form = await sim.click(members, "Select IDs")
+    await sim.submit_modal(form, {"Enter IDs (one per line, comma, or CSV/TSV)": "10001\n10002\n10003"})
+
+    asked = await sim.click(sim.current(members), "Unlink (2)")
+    assert not asked.problems(), asked.problems()
+    prompt, ephemeral = asked.screen
+    assert ephemeral and "Unlink **2 members** in **Test Alliance**" in prompt.embeds[0].description
+    assert "Blizzard" not in prompt.embeds[0].description and labels(prompt) == ["Remove Links", "Cancel"]
+    cancelled = await sim.click(prompt, "Cancel")
+    assert not cancelled.raised and not cancelled.logged and _links()[10001] == 100
+
+    prompt = (await sim.click(sim.current(members), "Unlink (2)")).screen[0]
+    done = await sim.click(prompt, "Remove Links")
+    assert not done.raised and not done.logged
+    assert "Unlinked **2 members**" in sim.current(prompt).embeds[0].description
+    assert _links() == {10001: None, 10002: None, 10003: None}
+    with closing(sqlite3.connect("db/svs.sqlite")) as svs:
+        assert get_player(svs, 10001)["discord_id"] is None
+    shown = sim.current(members)
+    assert "<@100>" not in shown.embeds[0].description and "Selected: 3 members" in shown.embeds[0].description
+    assert "Unlink (0)" in labels(shown) and "Unlink (0)" not in labels(shown, enabled_only=True)
+    log = [m async for m in sim.bot.get_channel(sim.channel.id).history(limit=1)][0]
+    assert "Discord Links Removed" in log.embeds[0].title and "10002 - Glacier" in log.embeds[0].description
 
 
 async def test_large_selections_are_counted_not_listed():

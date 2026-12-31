@@ -1085,7 +1085,7 @@ class ManageMembersView(MemberListView):
             f"{theme.transferIcon} **Transfer**",
             "└ Move the picked members to another alliance",
             f"{theme.editListIcon} **Edit** / {theme.linkIcon} **Discord**",
-            "└ Change one member, or pick several to remove their Discord links",
+            "└ Change one member, or unlink several at once",
             f"{theme.warnIcon} **Discipline**",
             "└ Warnings and kicks noted for one member",
             f"{theme.editListIcon} **Bulk Edit** / {theme.importIcon} **Import** / {theme.exportIcon} **Export**",

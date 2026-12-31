@@ -101,6 +101,10 @@ class Sim:
         stored = self.env.backend.get_message(message.channel.id, message.id)
         return simcord.results.to_discord_message(self.env, stored)
 
+    async def newest(self, message: discord.Message) -> discord.Message:
+        """The last post in this message's channel. The results of a review are posted anew."""
+        return [post async for post in self.bot.get_channel(message.channel.id).history(limit=1)][0]
+
     async def click(self, message: discord.Message, label: str, user: str = "owner") -> Click:
         """Clicks a button by its label, or the button beside an entry by the entry's name."""
         if label in entries(message):
@@ -223,9 +227,16 @@ def rows(message: discord.Message) -> list[discord.ActionRow]:
     return [part for part in _walk(message.components) if isinstance(part, discord.ActionRow)]
 
 
+def embed_text(embed: discord.Embed) -> str:
+    parts = [embed.title, embed.description, *(part for field in embed.fields for part in (field.name, field.value)),
+             embed.footer.text]
+    return "\n".join(part for part in parts if part)
+
+
 def text(message: discord.Message) -> str:
-    """Everything a v2 menu says."""
-    return "\n".join(p.content for p in _walk(message.components) if isinstance(p, discord.TextDisplay))
+    """Everything a message says, in its embeds or in a v2 menu."""
+    return "\n".join([*map(embed_text, message.embeds),
+                      *(p.content for p in _walk(message.components) if isinstance(p, discord.TextDisplay))])
 
 
 def setting_button(message: discord.Message, name: str) -> discord.Button:
@@ -260,7 +271,8 @@ def way_out(message: discord.Message) -> str | None:
 
 def title(message: discord.Message) -> str:
     if message.flags.components_v2:
-        return next((line[3:] for line in text(message).splitlines() if line.startswith("## ")), "")
+        lines = text(message).splitlines()
+        return next((line.lstrip("# ") for mark in ("## ", "### ") for line in lines if line.startswith(mark)), "")
     return message.embeds[0].title or "" if message.embeds else ""
 
 

@@ -365,7 +365,7 @@ class ThemeValues:
         for icon_name in ICON_NAMES:
             setattr(self, icon_name, data.get(icon_name) or DEFAULT_ICON_VALUES.get(icon_name, DEFAULT_EMOJI))
         # 20 characters fit on mobile next to a thumbnail
-        for name, i in (("upperDivider", 1), ("lowerDivider", 2)):
+        for name, i in (("upperDivider", 1), ("lowerDivider", 2), ("middleDivider", 3)):
             divider = build_divider(data.get(f'dividerStart{i}') or "━", data.get(f'dividerPattern{i}') or "━",
                                     data.get(f'dividerEnd{i}') or "━", int(data.get(f'dividerLength{i}') or 20))
             setattr(self, name, f"`{divider}`" if data.get(f'dividerCodeBlock{i}') else divider)

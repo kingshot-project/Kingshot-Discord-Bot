@@ -59,7 +59,7 @@ class _User:
             raise _forbidden()
         if self.fail:
             raise self.fail
-        self.sent.append({"content": content, "view": kwargs.get("view")})
+        self.sent.append({"content": content, **kwargs})
 
 
 class _LogCog:
@@ -195,7 +195,7 @@ def _sentence(instant, time_slot=SLOT, day=DAY):
 
 
 def _dms(bot):
-    return [v2_text(item["view"]).split("\n")[1] for item in bot.user.sent]
+    return [item["embed"].description for item in bot.user.sent]
 
 
 def _logged(bot):
@@ -471,7 +471,7 @@ def test_opt_out_skips_every_governor_with_no_log_line(tmp_path, monkeypatch):
     alliance.close()
     cog = mp.MinisterPost(SimpleNamespace())
     try:
-        lines = v2_text(cog.day_post(GUILD, DAY, mp.DayState("off", None, False))).splitlines()
+        lines = v2_text(cog.day_embed(GUILD, DAY, mp.DayState("off", None, False))).splitlines()
     finally:
         cog.close_connections()
     ann_line = next(line for line in lines if "14:00" in line)
@@ -530,24 +530,18 @@ def test_reminder_times_are_added_and_removed_on_one_page():
     assert "Removed 15 minutes" in removed.text and mr.list_leads(svs, GUILD) == [60]
 
 
-@pytest.mark.parametrize("sent_as_embed", [False, True])
-def test_stop_and_resume_update_the_reminder_in_place(tmp_path, monkeypatch, sent_as_embed):
+def test_stop_and_resume_update_the_reminder_in_place(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "db").mkdir()
     svs = sqlite3.connect("db/svs.sqlite")
     mr.ensure_schema(svs)
     text = mr.dm_text(DAY, SLOT, UNIX, "North")
-    if sent_as_embed:
-        monkeypatch.setattr(mr.discord.ui.LayoutView, "from_message", None)
-        message = SimpleNamespace(embeds=[discord.Embed(description=text)])
-    else:
-        message = SimpleNamespace(embeds=[])
-        monkeypatch.setattr(mr.discord.ui.LayoutView, "from_message", lambda message: mr.ReminderDm(False, text))
+    message = SimpleNamespace(embeds=[mr.dm_embed(DAY, SLOT, UNIX, "North")])
 
     def click(stopped):
         clicked = Click(user_id=100)
         clicked.message = message
-        asyncio.run(v2_button(mr.ReminderDm(stopped), mr.RESUME_LABEL if stopped else mr.STOP_LABEL).callback(clicked))
+        asyncio.run(v2_button(mr.ReminderButtons(stopped), mr.RESUME_LABEL if stopped else mr.STOP_LABEL).callback(clicked))
         assert text in clicked.text
         return clicked
     stopped = click(False)

@@ -18,7 +18,7 @@ from .notification_event_types import (
     EVENT_CONFIG, cycle_repeat_minutes, get_event_config, get_instance_defaults, get_timezone)
 from .notification_fields import CUSTOM_TIMES, SEND_TIMES, check_admin, fill_marks, web_link
 from .notification_menu import NotificationMenu, PausedNotificationsNotice
-from .pimp_my_bot import count_text, use_guild_theme
+from .pimp_my_bot import count_text, theme, use_guild_theme
 
 logger = logging.getLogger('notification')
 
@@ -460,16 +460,23 @@ class NotificationSystem(commands.Cog):
                 notif_lines.append(_format_paused_line(event_type, hour, minute, tz_name, desc, per_line_label))
             more = (f"\n*…and {len(affected) - 10} more*"
                     if len(affected) > 10 else "")
-            was = "was" if len(affected) == 1 else "were"
-            content = (f"{count_text(len(affected), 'notification')} in {scope} {was} "
-                       f"paused because {reason_phrase}.\n\n" + "\n".join(notif_lines) + more
-                       + "\n\nTurn them on again once the bot has access, or delete them if you don't need them.")
-            layout = PausedNotificationsNotice(self, ts_iso, guild_id, content)
+            embed = discord.Embed(
+                title=f"{theme.warnIcon} Notifications Paused",
+                description=(
+                    f"**{len(affected)}** notification(s) in {scope} were paused "
+                    f"because {reason_phrase}.\n\n"
+                    + "\n".join(notif_lines) + more
+                    + "\n\nPick **Re-enable** if access is restored, or "
+                    "**Delete Permanently** if you don't want these anymore. "
+                    "They stay paused until you choose."
+                ),
+                color=theme.emColor2)
+            buttons = PausedNotificationsNotice(self, ts_iso, guild_id)
             for (admin_id,) in admins:
                 try:
                     user = await self.bot.fetch_user(admin_id)
                     if user:
-                        await ui_v2.send(user, layout)
+                        await ui_v2.send(user, embed, view=buttons)
                 except Exception:
                     pass
         except Exception as e:

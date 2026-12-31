@@ -6,6 +6,8 @@ from contextlib import closing
 
 import pytest
 
+from v2_text import Click
+
 from cogs import alliance as alliances
 from cogs.permission_handler import PermissionManager as PM
 
@@ -126,21 +128,20 @@ def test_docker_keeps_the_version_picked_in_the_bot(monkeypatch, tmp_path, then,
 
 # ── Menus ─────────────────────────────────────────────────────────────────
 
-def test_an_answered_orphan_group_never_turns_into_everyone(db, monkeypatch):
+def test_an_answered_orphan_group_never_turns_into_everyone(db):
     from cogs.bot_startup import OrphanView
     run("users", "INSERT INTO users VALUES (1, 'A', '8', NULL), (2, 'B', '9', NULL)")
     orphans = {"8": [(1, "A")], "9": [(2, "B")]}
-    view = OrphanView(types.SimpleNamespace(orphan_resolution=None), orphans)
-    view.group = "8"
-    view._build()
 
-    async def nothing(*args, **kwargs):
-        pass
-    monkeypatch.setattr(view, "refresh", nothing)
-    del orphans["8"]  # another admin handled it
-    interaction = types.SimpleNamespace(data={"values": ["5"]})
-    monkeypatch.setattr(PM, "list_alliances", staticmethod(lambda: [(5, "Five")]))
-    asyncio.run(view._on_move(interaction))
+    async def answer():
+        view = OrphanView(types.SimpleNamespace(orphan_resolution=None), orphans)
+        view._group_page()
+        assert view.group == "8"
+        del orphans["8"]  # another admin handled it
+        click = Click()
+        await view._delete_group(click)
+        return click
+    assert "Alliance ID: 9 (1/1)" in asyncio.run(answer()).text
     assert run("users", "SELECT alliance FROM users") == [("8",), ("9",)]
 
 

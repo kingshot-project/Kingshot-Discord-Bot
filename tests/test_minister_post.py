@@ -136,7 +136,7 @@ def _stored_message_id(cog, day):
 
 
 def _day_text(cog, day):
-    return v2_text(cog.day_post(GUILD, day))
+    return v2_text(cog.day_embed(GUILD, day))
 
 
 def _title(cog, day):
@@ -145,9 +145,11 @@ def _title(cog, day):
 
 def _blocks(cog, day):
     """The slot lines of each part of the day, by its heading."""
-    parts = [item.content.split("\n", 1) for item in cog.day_post(GUILD, day).walk_children()
-             if isinstance(item, discord.ui.TextDisplay) and item.content.startswith("**")]
-    return {heading.strip("*"): lines for heading, lines in parts}
+    blocks = {}
+    for field in cog.day_embed(GUILD, day).fields:
+        title = field.name.removesuffix(" (continued)")
+        blocks[title] = f"{blocks[title]}\n{field.value}" if title in blocks else field.value
+    return blocks
 
 
 def _appointment_rows(cog, day):
@@ -212,28 +214,28 @@ def test_closed_day_header_drops_how_to(make_cog):
     set_setting(cog.svs_conn, GUILD, "closed_days", json.dumps(["Research Day"]))
     text = _day_text(cog, "Research Day")
     assert text.splitlines()[1] == "Sign-ups closed · 0 of 49 taken" and "Tap" not in text
-    assert v2_button(cog.day_post(GUILD, "Research Day"), "Sign-ups closed").disabled
+    assert v2_button(mp.DayPostButtons(cog, "Research Day", "fcfs", True), "Sign-ups closed").disabled
 
 
 def test_no_buttons_when_off(make_cog):
-    assert v2_labels(mp.DayPost(make_cog(), "Research Day", "off", False)) == []
+    assert v2_labels(mp.DayPostButtons(make_cog(), "Research Day", "off", False)) == []
 
 
 def test_signup_button_label(make_cog):
-    assert v2_labels(mp.DayPost(make_cog(), "Research Day", "fcfs", False)) == ["Sign up", "My Slot"]
+    assert v2_labels(mp.DayPostButtons(make_cog(), "Research Day", "fcfs", False)) == ["Sign up", "My Slot"]
 
 
 def test_apply_button_label(make_cog):
-    assert "Apply" in v2_labels(mp.DayPost(make_cog(), "Research Day", "apply", False))
+    assert "Apply" in v2_labels(mp.DayPostButtons(make_cog(), "Research Day", "apply", False))
 
 
 def test_closed_button_disabled(make_cog):
-    button = v2_button(mp.DayPost(make_cog(), "Research Day", "fcfs", True), "Sign-ups closed")
+    button = v2_button(mp.DayPostButtons(make_cog(), "Research Day", "fcfs", True), "Sign-ups closed")
     assert button.disabled and button.style == discord.ButtonStyle.success
 
 
 def test_view_is_persistent_with_fixed_custom_ids(make_cog):
-    view = mp.DayPost(make_cog(), "Troops Training Day", "fcfs", False)
+    view = mp.DayPostButtons(make_cog(), "Troops Training Day", "fcfs", False)
     assert view.timeout is None and view.is_persistent()
     assert [item.custom_id for item in view.walk_children() if isinstance(item, discord.ui.Button)] == ["minister:signup:training", "minister:myslot:training"]
 
@@ -242,7 +244,7 @@ def test_apply_and_my_slot_clicks_answer_privately(make_cog):
     cog = make_cog()
     set_setting(cog.svs_conn, GUILD, "mode", "apply")
     cog.users_conn.execute("ALTER TABLE users ADD COLUMN discord_id INTEGER")
-    view = mp.DayPost(cog, "Research Day", "apply", False)
+    view = mp.DayPostButtons(cog, "Research Day", "apply", False)
     sent, modals = [], []
 
     async def send_message(*args, **kwargs):
@@ -256,7 +258,7 @@ def test_apply_and_my_slot_clicks_answer_privately(make_cog):
     asyncio.run(view.myslot_clicked(interaction))
     assert len(modals) == 1 and isinstance(modals[0], mp.SignupModal)
     assert len(sent) == 1 and sent[0].get("ephemeral")
-    assert mp.NOT_LINKED.format(button="Apply") in v2_text(sent[0]["view"])
+    assert mp.NOT_LINKED.format(button="Apply") in v2_text(sent[0]["embed"])
 
 
 def test_refresh_edits_stored_message(make_cog):
@@ -266,7 +268,7 @@ def test_refresh_edits_stored_message(make_cog):
     asyncio.run(cog.refresh_day_post(GUILD, "Research Day"))
     message_id, kwargs = channel.edited[0]
     assert message_id == OLD_MESSAGE_ID and kwargs["content"] is None
-    assert kwargs["embed"] is None and isinstance(kwargs["view"], mp.DayPost)
+    assert isinstance(kwargs["embed"], discord.Embed) and isinstance(kwargs["view"], mp.DayPostButtons)
     assert not channel.sent
 
 
@@ -540,9 +542,9 @@ def test_full_offset_day_keeps_every_slot_within_the_limit(make_cog, tag):
     cog.users_conn.commit()
     before = _appointment_rows(cog, day)
     set_setting(cog.svs_conn, GUILD, "mode", "apply")
-    post = cog.day_post(GUILD, day)
+    post = cog.day_embed(GUILD, day)
     text = v2_text(post)
     assert all(f"`{slot}`" in text for slot in slots)
     assert "Sixteen" not in text and (tag or "Name Longer Than…" in text)
-    assert post.content_length() <= 4000 and post.total_children_count <= 40
+    assert len(post) <= 6000 and all(len(field.value) <= 1024 for field in post.fields)
     assert _appointment_rows(cog, day) == before

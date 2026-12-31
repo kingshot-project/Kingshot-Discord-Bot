@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import cogs.minister_post as mp
-from v2_text import v2_button, v2_text
+from v2_text import v2_button
 from cogs.minister_post import claim_id, name_for, resolve_identity, save_typed_name
 from cogs.minister_signup import scope_minister_tables, MAX_ID_DIGITS, ensure_signup_schema, get_player, upsert_player
 
@@ -120,8 +120,8 @@ class FakeResponse:
     def __init__(self):
         self.sent, self.modal = None, None
 
-    async def send_message(self, view=None, ephemeral=False):
-        self.sent = SimpleNamespace(view=view, text=v2_text(view).split("\n", 1)[1], ephemeral=ephemeral)
+    async def send_message(self, embed=None, view=None, ephemeral=False):
+        self.sent = SimpleNamespace(view=view, text=embed.description, ephemeral=ephemeral)
 
     async def send_modal(self, modal):
         self.modal = modal

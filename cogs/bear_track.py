@@ -1959,15 +1959,20 @@ class BearSession:
         if channel is None:
             return
         kept = sum(len(e.merged_rows) for e in self.events)
-        self.session_view = BearSessionView(self)
-        self.session_view.show_progress(
-            ui_v2.header(theme.searchIcon, "Recovered your bear upload"),
-            ui_v2.text(
-                f"The bot restarted during your upload. It kept **{count_text(kept, 'player')}** from "
-                f"**{count_text(len(self.events), 'hunt')}**.\n"
-                f"Upload any missing screenshots again, then click **Done Uploading**."),
+        embed = discord.Embed(
+            title=f"{theme.searchIcon} Recovered your bear upload",
+            description=(
+                f"{theme.upperDivider}\n"
+                f"The bot restarted mid-upload. **{kept}** parsed row(s) kept across "
+                f"**{len(self.events)}** event(s).\n"
+                f"Click **Done Uploading** to review and submit, or re-upload any screenshots "
+                f"that weren't processed yet.\n"
+                f"{theme.lowerDivider}"
+            ),
+            color=theme.emColor1,
         )
-        self.progress_msg = await channel.send(view=self.session_view, allowed_mentions=ui_v2.NO_PINGS)
+        self.session_view = BearSessionView(self)
+        self.progress_msg = await ui_v2.send(channel, embed, view=self.session_view)
         self.restart_timer()
 
     def cluster(self, result: ImageResult) -> EventGroup:
@@ -1999,49 +2004,79 @@ class BearSession:
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
 
-    def progress_blocks(self) -> list:
-        """The upload's progress so far, for the session message."""
-        working = self.current_image_idx is not None
-        shots = f"**{count_text(self.processed_images, 'screenshot')}** read"
-        if self.processed_images == 0 and not working:
-            summary = f"{theme.processingIcon} Reading the first screenshot…"
-        elif not self.events:
-            summary = shots if working else f"{theme.warnIcon} {shots}, but no hunt data found yet."
-        elif len(self.events) == 1:
-            summary = f"{shots} · {self._event_text(self.events[0])}"
-        else:
-            summary = "\n".join([f"{shots}\n{theme.warnIcon} They show **{len(self.events)}** different hunts:",
-                                 *(f"{i}. {self._event_text(ev)}" for i, ev in enumerate(self.events, start=1))])
+    def progress_embed(self) -> discord.Embed:
+        title = f"{theme.searchIcon} Bear Hunt — collecting"
 
-        blocks = [ui_v2.header(theme.searchIcon, "Bear Hunt Upload"), ui_v2.text(summary)]
-        if working:
-            lang = _ocr_lang_short(self.current_lang) if self.current_lang else ""
-            step = "retrying names" if self.current_phase == 'fallback' else "reading"
-            bar = ui_v2.progress_bar(self.current_image_idx, self.current_image_total or 1)
-            blocks += [
-                ui_v2.text(f"{bar} **{self.current_image_idx}/{self.current_image_total}** · "
-                           f"{theme.processingIcon} {step}{f' ({lang})' if lang else ''}…"),
-                ui_v2.note("Click **Done Uploading** anytime. The review opens once these are read."),
+        if self.processed_images == 0 and self.current_image_idx is None:
+            summary = f"{theme.processingIcon} Processing first screenshot…"
+        elif not self.events and self.current_image_idx is None:
+            summary = (
+                f"{theme.warnIcon} **{self.processed_images}** screenshot(s) processed, "
+                f"no readable data extracted yet."
+            )
+        elif len(self.events) <= 1:
+            event = self.events[0] if self.events else None
+            if event:
+                trap = f"Trap {event.trap_value}" if event.trap_value else "Trap unknown"
+                total = format_damage_for_embed(event.damage_int) if event.damage_int else "—"
+                n_players = len(event.merged_rows)
+                summary = (
+                    f"**{self.processed_images}** screenshot{'s' if self.processed_images != 1 else ''} "
+                    f"processed · **{n_players}** player{'s' if n_players != 1 else ''} found\n"
+                    f"{trap} · {total} total"
+                )
+            else:
+                summary = f"**{self.processed_images}** screenshots processed"
+        else:
+            lines = [
+                f"**{self.processed_images}** screenshots → "
+                f"{theme.warnIcon} **{len(self.events)}** events detected:"
             ]
-            if onnx_lifecycle.LOW_MEM_MODE:
-                blocks.append(ui_v2.note("Please wait, this can take a while..."))
-        else:
-            blocks.append(ui_v2.note(
-                f"{theme.hourglassIcon} Waiting up to {self.timeout_min} min for more screenshots"))
-        return blocks
+            for i, ev in enumerate(self.events, start=1):
+                trap = f"Trap {ev.trap_value}" if ev.trap_value else "Trap ?"
+                total = format_damage_for_embed(ev.damage_int) if ev.damage_int else "—"
+                lines.append(
+                    f"• Event {i}: {trap} · {len(ev.merged_rows)} players · {total}"
+                )
+            summary = "\n".join(lines)
 
-    @staticmethod
-    def _event_text(event: EventGroup) -> str:
-        trap = f"Trap {event.trap_value}" if event.trap_value else "Unknown trap"
-        damage = f" · {format_damage_for_embed(event.damage_int)} total" if event.damage_int else ""
-        return f"{trap} · {count_text(len(event.merged_rows), 'player')}{damage}"
+        if self.current_image_idx is not None:
+            bar = ui_v2.progress_bar(self.current_image_idx, self.current_image_total or 1)
+            phase_label = "fallback OCR" if self.current_phase == 'fallback' else "running OCR"
+            lang_label = _ocr_lang_short(self.current_lang) if self.current_lang else ""
+            lang_part = f" ({lang_label})" if lang_label else ""
+            status_line = (
+                f"\n\n{bar} **{self.current_image_idx}/{self.current_image_total}** · "
+                f"{theme.processingIcon} {phase_label}{lang_part}…"
+            )
+            footer_line = (
+                f"\n\n{theme.hourglassIcon} You can click **Done Uploading** anytime. "
+                f"It will wait for current screenshots to finish before opening the review."
+            )
+        else:
+            status_line = ""
+            footer_line = (
+                f"\n\n{theme.hourglassIcon} Waiting up to **{self.timeout_min} min** "
+                f"for more screenshots…"
+            )
+
+        description = (
+            f"{theme.upperDivider}\n"
+            f"{summary}"
+            f"{status_line}"
+            f"{footer_line}\n"
+            f"{theme.lowerDivider}"
+        )
+        embed = discord.Embed(title=title, description=description, color=theme.emColor1)
+        if onnx_lifecycle.LOW_MEM_MODE and self.current_image_idx is not None:
+            embed.set_footer(text="Please wait, this can take a while...")
+        return embed
 
     async def render_progress(self):
         if not self.progress_msg:
             return
         try:
-            self.session_view.show_progress(*self.progress_blocks())
-            await self.progress_msg.edit(view=self.session_view)
+            await ui_v2.change(self.progress_msg, self.progress_embed(), self.session_view)
         except Exception:
             pass
 
@@ -2134,8 +2169,8 @@ class BearSession:
         await self._release_all_engines()
         if self.progress_msg:
             try:
-                await self.progress_msg.edit(
-                    view=ui_v2.notice(f"{theme.deniedIcon} Bear hunt upload cancelled."))
+                await ui_v2.change(self.progress_msg, discord.Embed(
+                    description=f"{theme.deniedIcon} Bear hunt collection cancelled.", color=theme.emColor2))
             except Exception:
                 pass
 
@@ -2161,9 +2196,9 @@ async def _ack_component(interaction: discord.Interaction) -> bool:
 async def _retire_stale_recovery(interaction: discord.Interaction) -> None:
     """Retire a recovery message whose session is gone so its button isn't left dead."""
     try:
-        await ui_v2.notice(
-            f"{theme.hourglassIcon} This bear upload recovery has expired. Nothing to submit."
-        ).display(interaction)
+        await interaction.response.edit_message(view=None, embed=discord.Embed(
+            description=f"{theme.hourglassIcon} This bear upload recovery has expired. Nothing to submit.",
+            color=theme.emColor2))
     except Exception:
         try:
             await interaction.response.defer()
@@ -2212,77 +2247,128 @@ class BearSessionButton(discord.ui.DynamicItem[discord.ui.Button],
             asyncio.create_task(session.cancel())
 
 
-class BearSessionView(ui_v2.MenuLayout):
-    """Upload progress with Done/Cancel buttons; DynamicItem-based so they keep working after a restart."""
+class BearSessionView(ui_v2.Buttons):
+    """Done/Cancel buttons; DynamicItem-based so they keep working after a restart."""
 
     def __init__(self, session: "BearSession"):
         super().__init__(timeout=None)
         self.session = session
-
-    def show_progress(self, *blocks: discord.ui.Item):
-        key = (self.session.channel_id, self.session.user_id)
-        self.show(*blocks, ui_v2.row(BearSessionButton('done', *key), BearSessionButton('cancel', *key)))
+        self.add_item(BearSessionButton('done', session.channel_id, session.user_id))
+        self.add_item(BearSessionButton('cancel', session.channel_id, session.user_id))
 
 
 # ---------------------------------------------------------------------------
-# bear_data_blocks — chart generation
+# bear_data_embed — chart generation
 # ---------------------------------------------------------------------------
 
-def _bear_chart_blocks(title: str, stats: str, image_file) -> list:
-    blocks = [ui_v2.header(theme.chartIcon, title), ui_v2.text(stats)]
-    if image_file is not None:
-        blocks.append(ui_v2.image(image_file.filename))
-    return blocks
-
-
-def bear_data_blocks(
+def bear_data_embed(
     *,
     alliance_name: str,
     hunting_trap: int,
     dates: list[datetime],
     rallies_list: list[int],
     total_damages: list[int],
+    title_suffix: str | None = None,
+    damage_range_days: int | None = None
 ):
-    """One trap's numbers and damage chart as v2 blocks. Returns (blocks, chart file or None)."""
+    first_date = min(dates)
+    last_date = max(dates)
+
+    last_rallies = rallies_list[-1]
+    last_damage = total_damages[-1]
+
     avg_rallies = int(sum(rallies_list) / len(rallies_list))
     avg_damage = int(sum(total_damages) / len(total_damages))
-    last_rallies, last_damage = rallies_list[-1], total_damages[-1]
+
+    rallies_diff = last_rallies - avg_rallies
+    damage_diff = last_damage - avg_damage
+
+    title = f"{alliance_name} Trap {hunting_trap}"
+    if title_suffix:
+        title += f" - {title_suffix}"
+
+    embed = discord.Embed(title=title, color=theme.emColor1)
+
+    embed.add_field(
+        name="Date Range",
+        value=f"{first_date:%Y-%m-%d} → {last_date:%Y-%m-%d}",
+        inline=False
+    )
+    embed.add_field(name="Average Rallies", value=str(avg_rallies), inline=False)
+    embed.add_field(name="Average Total Damage", value=f"{avg_damage:,}", inline=False)
+    embed.add_field(name="Last Bear Rallies", value=str(last_rallies), inline=True)
+    embed.add_field(name="Last Bear Damage", value=f"{last_damage:,}", inline=True)
+    embed.add_field(name="Difference in Rallies", value=f"{rallies_diff:+d}", inline=True)
+    embed.add_field(name="Difference in Damage", value=f"{damage_diff:+,}", inline=True)
+
+    if damage_range_days and damage_range_days > 0:
+        embed.set_footer(text=f"Showing last {damage_range_days} days of damage")
+    else:
+        embed.set_footer(text="Showing all historical damage records")
+
     image_file = _render_damage_chart(
         [(None, dates, total_damages)],
         title=f"{alliance_name} Total Damage Over Time - Trap {hunting_trap}",
         ylabel="Total Damage",
     )
-    stats = (
-        f"-# {min(dates):%Y-%m-%d} to {max(dates):%Y-%m-%d} · {count_text(len(dates), 'hunt')}\n"
-        f"**Last hunt:** {last_damage:,} damage · {last_rallies} rallies\n"
-        f"**Average:** {avg_damage:,} damage · {avg_rallies} rallies\n"
-        f"**Difference:** {last_damage - avg_damage:+,} damage · {last_rallies - avg_rallies:+d} rallies"
-    )
-    return _bear_chart_blocks(f"{alliance_name} · Trap {hunting_trap}", stats, image_file), image_file
+    if image_file is not None:
+        embed.set_image(url="attachment://plot.png")
+    return embed, image_file
 
 
-def bear_data_blocks_combined(
+def bear_data_embed_combined(
     *,
     alliance_name: str,
     trap_series: list[tuple[int, list[datetime], list[int], list[int]]],
+    title_suffix: str | None = None,
+    damage_range_days: int | None = None,
 ):
-    """All traps in one chart. `trap_series` is a list of
-    `(trap_number, dates, rallies_list, total_damages)` for each trap with hunts in the range.
-    Returns (blocks, chart file or None)."""
+    """Combined-trap embed: `trap_series` is a list of
+    `(trap_number, dates, rallies_list, total_damages)` for each trap that
+    had data in the range. Renders a 2-line chart with a legend."""
+    title = f"{alliance_name} All Traps"
+    if title_suffix:
+        title += f" - {title_suffix}"
+
+    embed = discord.Embed(title=title, color=theme.emColor1)
+
     all_dates = [d for _, dates, _, _ in trap_series for d in dates]
-    stats = [f"-# {min(all_dates):%Y-%m-%d} to {max(all_dates):%Y-%m-%d} · {count_text(len(all_dates), 'hunt')}"]
+    embed.add_field(
+        name="Date Range",
+        value=f"{min(all_dates):%Y-%m-%d} → {max(all_dates):%Y-%m-%d}",
+        inline=False,
+    )
+
     for trap, dates, rallies_list, total_damages in trap_series:
-        stats.append(
-            f"**Trap {trap}** · {count_text(len(dates), 'hunt')}\n"
-            f"Last {total_damages[-1]:,} · average {int(sum(total_damages) / len(dates)):,} damage, "
-            f"{int(sum(rallies_list) / len(dates))} rallies"
+        avg_rallies = int(sum(rallies_list) / len(rallies_list))
+        avg_damage = int(sum(total_damages) / len(total_damages))
+        embed.add_field(
+            name=f"Trap {trap} — {len(dates)} hunt{'s' if len(dates) != 1 else ''}",
+            value=(
+                f"Avg rallies: **{avg_rallies}**\n"
+                f"Avg damage: **{avg_damage:,}**\n"
+                f"Last damage: **{total_damages[-1]:,}**"
+            ),
+            inline=True,
         )
+
+    if damage_range_days and damage_range_days > 0:
+        embed.set_footer(text=f"Showing last {damage_range_days} days of damage")
+    else:
+        embed.set_footer(text="Showing all historical damage records")
+
+    series = [
+        (f"Trap {trap}", dates, total_damages)
+        for trap, dates, _, total_damages in trap_series
+    ]
     image_file = _render_damage_chart(
-        [(f"Trap {trap}", dates, damages) for trap, dates, _, damages in trap_series],
+        series,
         title=f"{alliance_name} Total Damage Over Time - All Traps",
         ylabel="Total Damage",
     )
-    return _bear_chart_blocks(f"{alliance_name} · All Traps", "\n".join(stats), image_file), image_file
+    if image_file is not None:
+        embed.set_image(url="attachment://plot.png")
+    return embed, image_file
 
 
 def _format_damage_axis(x, _pos):
@@ -2356,33 +2442,63 @@ def _warm_matplotlib():
         logger.warning(f"Bear chart warmup failed: {e}")
 
 
-def bear_player_history_blocks(*, alliance_name: str, fid: int, nickname: str,
+def bear_player_history_embed(*, alliance_name: str, fid: int, nickname: str,
                                hunting_trap: int | None,
                                rows: list):
-    """A single player's bear hunt history and chart as v2 blocks.
+    """Build an embed + chart for a single player's bear hunt history.
 
     `rows` is an iterable of tuples `(date_str, damage, rank)` ordered by
-    date ascending. Returns (blocks, discord.File|None).
+    date ascending. Returns (embed, discord.File|None).
     """
-    trap = f" · Trap {hunting_trap}" if hunting_trap else ""
-    title = f"{_isolate_rtl(nickname)} · Bear Hunts{trap}"
-    who = f"-# {alliance_name} · ID {fid}"
+    discord_nick = _ltr_line(nickname)
+    chart_nick = _reshape_for_chart(nickname)
     if not rows:
-        return _bear_chart_blocks(title, f"{who}\nNo hunts recorded for this player yet.", None), None
+        embed = discord.Embed(
+            title=f"{discord_nick} · Bear Hunt History",
+            description=f"No damage records for ID `{fid}` in {alliance_name}"
+                        + (f" for Trap {hunting_trap}" if hunting_trap else "") + ".",
+            color=theme.emColor2,
+        )
+        return embed, None
 
     dates = [datetime.strptime(d, "%Y-%m-%d") for d, _, _ in rows]
     damages = [int(dmg) for _, dmg, _ in rows]
-    ranks = [int(r) for _, _, r in rows if r is not None]
-    last_rank = f" (#{rows[-1][2]})" if rows[-1][2] else ""
-    stats = (
-        f"{who}\n"
-        f"**Last hunt:** {damages[-1]:,}{last_rank} on {dates[-1]:%Y-%m-%d}\n"
-        f"**Average:** {sum(damages) // len(damages):,} over {count_text(len(damages), 'hunt')}\n"
-        f"**Best:** {max(damages):,}" + (f" · best rank #{min(ranks)}" if ranks else "")
+    ranks = [int(r) if r is not None else None for _, _, r in rows]
+
+    total_hunts = len(rows)
+    total_dmg = sum(damages)
+    avg_dmg = int(total_dmg / total_hunts)
+    max_dmg = max(damages)
+    best_rank = min((r for r in ranks if r is not None), default=None)
+    last_date, last_dmg, last_rank = dates[-1], damages[-1], ranks[-1]
+
+    title = f"{discord_nick} · Bear Hunt History"
+    if hunting_trap:
+        title += f" · Trap {hunting_trap}"
+
+    embed = discord.Embed(title=title, color=theme.emColor1)
+    embed.add_field(name="Alliance", value=alliance_name, inline=True)
+    embed.add_field(name="ID", value=str(fid), inline=True)
+    embed.add_field(name="Hunts Attended", value=str(total_hunts), inline=True)
+    embed.add_field(name="Average Damage", value=f"{avg_dmg:,}", inline=True)
+    embed.add_field(name="Best Damage", value=f"{max_dmg:,}", inline=True)
+    embed.add_field(
+        name="Best Rank",
+        value=f"#{best_rank}" if best_rank is not None else "—",
+        inline=True,
     )
-    image_file = _render_damage_chart(
-        [(None, dates, damages)], title=f"{_reshape_for_chart(nickname)} — Damage over time{trap}")
-    return _bear_chart_blocks(title, stats, image_file), image_file
+    embed.add_field(
+        name="Most Recent",
+        value=f"{last_date:%Y-%m-%d} — `{last_dmg:,}`"
+              + (f" (#{last_rank})" if last_rank else ""),
+        inline=False,
+    )
+
+    title = f"{chart_nick} — Damage over time" + (f" · Trap {hunting_trap}" if hunting_trap else "")
+    image_file = _render_damage_chart([(None, dates, damages)], title=title)
+    if image_file is not None:
+        embed.set_image(url="attachment://plot.png")
+    return embed, image_file
 
 
 # ---------------------------------------------------------------------------
@@ -2402,12 +2518,14 @@ def render_bear_info_message() -> str:
         f"{theme.importIcon} **Upload your Bear Hunt results here**",
         "",
         f"{theme.listIcon} **What to upload**",
+        theme.upperDivider,
         "• The **Bear Hunt result mail**, the one headed **\"Battle Overview\"** "
         "with **Rallies** and **Total Alliance Damage**, followed by the "
         "**Damage Ranking** list.",
         "• The **Damage Ranking** reward pages, to add everyone below the mail's "
         "top ranks. Open **Bear Trap → Rewards → Damage Ranking**, or "
         "**Events → Bear Hunt → Damage Rewards → Damage Ranking**.",
+        theme.lowerDivider,
         "",
         f"{theme.infoIcon} **Tips**",
         "• Post the **rewards mail plus a few ranking pages** together to capture every participant.",
@@ -2892,9 +3010,8 @@ class BearTrack(commands.Cog):
 
             try:
                 session.session_view = BearSessionView(session)
-                session.session_view.show_progress(*session.progress_blocks())
-                session.progress_msg = await message.channel.send(
-                    view=session.session_view, allowed_mentions=ui_v2.NO_PINGS)
+                session.progress_msg = await ui_v2.send(
+                    message.channel, session.progress_embed(), view=session.session_view)
             except Exception as e:
                 logger.warning(f"Bear hunt: could not post collecting message: {e}")
 
@@ -3008,9 +3125,10 @@ class BearTrack(commands.Cog):
         if not session.events:
             if session.progress_msg:
                 try:
-                    await session.progress_msg.edit(view=ui_v2.notice(
-                        "Please upload clearer screenshots.",
-                        title=f"{theme.warnIcon} No screenshot could be read"))
+                    await ui_v2.change(session.progress_msg, discord.Embed(
+                        title=f"{theme.warnIcon} OCR could not read any screenshot",
+                        description="No data was extracted. Please upload clearer screenshots.",
+                        color=theme.emColor2))
                 except Exception:
                     pass
             return
@@ -3075,7 +3193,7 @@ class BearTrack(commands.Cog):
         channel = self.bot.get_channel(session.channel_id)
         if session.progress_msg is not None:
             try:
-                await session.progress_msg.edit(view=review)
+                await ui_v2.change(session.progress_msg, review)
                 review.message = session.progress_msg
                 return
             except Exception as e:
@@ -3225,12 +3343,11 @@ class BearTrack(commands.Cog):
         query += " ORDER BY h.date ASC"
         rows = self.bear_cursor.execute(query, params).fetchall()
 
-        blocks, image_file = bear_player_history_blocks(
+        embed, image_file = bear_player_history_embed(
             alliance_name=alliance_name, fid=fid, nickname=nickname,
             hunting_trap=hunting_trap, rows=rows,
         )
-        await interaction.followup.send(view=ui_v2.page(*blocks), allowed_mentions=ui_v2.NO_PINGS,
-                                        **_with_file(image_file))
+        await interaction.followup.send(embed=embed, **_with_file(image_file))
 
     # -------------------------------------------------------------------
     # Main menu entry point
@@ -3714,16 +3831,19 @@ class BearHuntReviewView(ui_v2.MenuLayout):
         self._build_components()
 
     async def _on_cancel(self, interaction):
-        await ui_v2.notice(f"{theme.deniedIcon} Bear hunt review canceled.").display(interaction)
+        await ui_v2.embed_page(discord.Embed(
+            description=f"{theme.deniedIcon} Bear hunt review canceled.", color=theme.emColor2)).display(interaction)
         await self._notify_tracker(submitted=False)
         self.stop()
 
     async def on_timeout(self):
         if self.message is not None:
             try:
-                await self.message.edit(view=ui_v2.notice(
-                    "Upload the screenshots again to start a new review.",
-                    title=f"{theme.hourglassIcon} Bear Hunt Review Expired"))
+                await self.message.edit(view=ui_v2.embed_page(discord.Embed(
+                    title=f"{theme.hourglassIcon} Bear Hunt Review Expired",
+                    description="This review timed out after 2 hours of inactivity and can no longer be submitted. "
+                                "Upload the screenshots again to start a new review.",
+                    color=theme.emColor2)))
             except Exception as e:
                 logger.warning(f"Bear hunt: could not edit timed-out review message: {e}")
         await self._notify_tracker(submitted=False)
@@ -4385,13 +4505,15 @@ class BearDamageView(ui_v2.MenuLayout):
 
     async def render(self) -> discord.File | None:
         """Builds the screen. Returns the chart to send along with it."""
-        blocks, file = None, None
+        embed, file = None, None
         if self.alliance_id:
-            blocks, file = await self.data_submit.process_view(
+            embed, file = await self.data_submit.process_view(
                 alliance_id=self.alliance_id, hunting_trap=self.hunting_trap,
                 from_date=self.from_date, to_date=self.to_date)
-        self.has_data = bool(blocks)
-        if not blocks:
+        self.has_data = embed is not None
+        if embed:
+            blocks = ui_v2.embed_blocks(embed)
+        else:
             blocks = [
                 ui_v2.header(theme.chartIcon, "Bear Damage"),
                 ui_v2.text("No hunts recorded in this time range." if self.alliance_id
@@ -4872,19 +4994,30 @@ def _format_delta_pct(pct) -> str:
     return f"{theme.forwardIcon} 0%"
 
 
-def _player_breakdown_blocks(*, hunting_trap, players, has_baseline) -> list:
-    """Each matched player's damage + same-trap change, for the posted hunt."""
+def _build_player_breakdown_embed(*, alliance_name, hunting_trap, players, has_baseline):
+    """Channel-post embed listing each matched player's damage + same-trap delta."""
+    embed = discord.Embed(
+        title=f"{theme.membersIcon} {alliance_name} · Trap {hunting_trap} · Player Damage",
+        color=theme.emColor1,
+    )
     lines = []
     for p in players:
         rank_str = f"`#{p['rank']}`" if p['rank'] is not None else "`#?`"
-        line = f"{rank_str} {_isolate_rtl(p['nickname'])} — `{format_damage_for_embed(p['damage'])}`"
+        nick = _isolate_rtl(p['nickname'])
+        dmg = format_damage_for_embed(p['damage'])
+        line = f"{rank_str} {nick} — `{dmg}`"
         if has_baseline:
             line += f"  {_format_delta_pct(p['pct'])}"
         lines.append(_ltr_line(line))
-    legend = (f"Change since the last Trap {hunting_trap} hunt · {theme.newIcon} = new or returning"
-              if has_baseline else f"No earlier Trap {hunting_trap} hunt to compare with yet.")
-    return [ui_v2.separator(), ui_v2.subheader("Player Damage"),
-            ui_v2.listing(lines, "players. See them all under Bear Damage > Hunts"), ui_v2.note(legend)]
+    desc = "\n".join(lines)
+    if len(desc) > 4000:
+        desc = desc[:3990] + "\n…(truncated)"
+    embed.description = desc or "*No matched players in this hunt.*"
+    if has_baseline:
+        embed.set_footer(text=f"Change vs the previous Trap {hunting_trap} bear · {theme.newIcon} = new/returning this trap")
+    else:
+        embed.set_footer(text=f"No earlier Trap {hunting_trap} bear to compare against yet.")
+    return embed
 
 
 def _aggregate_leaderboard(cur, *, alliance_id, hunting_trap, from_date, to_date):
@@ -5927,11 +6060,11 @@ class DataSubmit:
 
         matched = sum(1 for r in player_rows if r.get('fid'))
         unmatched = len(player_rows) - matched
-        summary = f"{theme.verifiedIcon} Hunt {'updated' if edited else 'saved'}"
+        title_suffix = "Updated Submission" if edited else "Latest Submission"
         if player_rows:
-            summary += f" · {count_text(matched, 'player')}"
-        if unmatched:
-            summary += f" · {count_text(unmatched, 'name')} not matched (see Bear Damage > Hunts)"
+            title_suffix += f" · {matched} player(s)"
+            if unmatched:
+                title_suffix += f" · {unmatched} unmatched"
 
         # Pull damage-range setting + per-trap history for the chart.
         self.alliance_cursor.execute(
@@ -5939,17 +6072,18 @@ class DataSubmit:
             (alliance_id,),
         )
         range_row = self.alliance_cursor.fetchone()
-        from_date = None
-        if range_row and range_row[0]:
-            from_date = datetime.now(timezone.utc).date() - timedelta(days=range_row[0])
+        damage_range_days = range_row[0] if range_row and range_row[0] else 0
+        from_date = (datetime.now(timezone.utc).date() - timedelta(days=damage_range_days)
+                     if damage_range_days else None)
         dates, rallies_list, total_damages = (self._trap_series(alliance_id, hunting_trap, from_date)
                                               or self._trap_series(alliance_id, hunting_trap))
 
         try:
-            blocks, image_file = bear_data_blocks(
+            embed, image_file = bear_data_embed(
                 alliance_name=alliance_name,
                 hunting_trap=hunting_trap, dates=dates,
                 rallies_list=rallies_list, total_damages=total_damages,
+                title_suffix=title_suffix, damage_range_days=damage_range_days,
             )
         except Exception as e:
             logger.error(f"Failed to generate submission chart: {e}")
@@ -5959,7 +6093,12 @@ class DataSubmit:
             await interaction.followup.send(msg, ephemeral=True)
             return True  # hunt persisted; resolved even if the chart failed
 
-        blocks.append(ui_v2.note(summary))
+        if unmatched:
+            embed.set_footer(
+                text=f"{matched} matched · {unmatched} saved as unmatched. "
+                     f"Resolve from Bear Damage > Hunts when ready."
+            )
+        embeds = [embed]
 
         # The per-player breakdown rides in the same message as the chart.
         if matched:
@@ -5969,31 +6108,23 @@ class DataSubmit:
                     hunting_trap=hunting_trap, date=date,
                 )
                 if players:
-                    blocks += _player_breakdown_blocks(
-                        hunting_trap=hunting_trap, players=players, has_baseline=prev_id is not None)
+                    embeds.append(_build_player_breakdown_embed(
+                        alliance_name=alliance_name, hunting_trap=hunting_trap,
+                        players=players, has_baseline=prev_id is not None))
             except Exception as e:
                 logger.error(f"Failed to build player breakdown: {e}")
                 print(f"[ERROR] Failed to build player breakdown: {e}")
-        result = ui_v2.page(*blocks)
 
         try:
-            await result.display(interaction, image_file)
-        except discord.NotFound:
-            # Original response unavailable (e.g. OCR flow used channel.send).
-            try:
-                await interaction.followup.send(view=result, allowed_mentions=ui_v2.NO_PINGS,
-                                                **_with_file(image_file))
-            except Exception as e:
-                logger.error(f"Failed to send submission result: {e}")
-                print(f"[ERROR] Failed to send submission result: {e}")
+            await ui_v2.finish(interaction, *embeds, file=image_file)
         except Exception as e:
-            logger.error(f"Failed to edit submission message: {e}")
-            print(f"[ERROR] Failed to edit submission message: {e}")
+            logger.error(f"Failed to send submission result: {e}")
+            print(f"[ERROR] Failed to send submission result: {e}")
         return True
 
     async def process_view(self, *, alliance_id: int, hunting_trap,
                            from_date: date | None = None, to_date: date | None = None):
-        """Build the chart screen's blocks and file. `hunting_trap` is a trap number or 'both'."""
+        """Build the chart's embed and file. `hunting_trap` is a trap number or 'both'."""
         alliance_name = alliance_name_of(alliance_id) or f"Alliance ID: {alliance_id}"
         traps = alliance_trap_slots(alliance_id) if hunting_trap == 'both' else [hunting_trap]
         trap_series = [(trap, *series) for trap in traps
@@ -6004,15 +6135,17 @@ class DataSubmit:
         try:
             if hunting_trap == 'both':
                 return await asyncio.to_thread(
-                    bear_data_blocks_combined, alliance_name=alliance_name, trap_series=trap_series)
+                    bear_data_embed_combined, alliance_name=alliance_name, trap_series=trap_series,
+                    title_suffix="View Damage")
             _, dates, rallies_list, total_damages = trap_series[0]
             return await asyncio.to_thread(
-                bear_data_blocks,
+                bear_data_embed,
                 alliance_name=alliance_name,
                 hunting_trap=hunting_trap,
                 dates=dates,
                 rallies_list=rallies_list,
                 total_damages=total_damages,
+                title_suffix="View Damage",
             )
         except Exception as e:
             logger.error(f"Failed to build the bear chart screen: {e}")

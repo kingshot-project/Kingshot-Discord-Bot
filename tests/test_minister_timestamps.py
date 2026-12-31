@@ -36,7 +36,7 @@ def _instant(day, slot: str) -> int:
 
 
 def _title(cog) -> str:
-    return v2_text(cog.day_post(GUILD, DAY)).splitlines()[0]
+    return v2_text(cog.day_embed(GUILD, DAY)).splitlines()[0]
 
 
 def _slots(layout) -> str:
@@ -111,14 +111,14 @@ def test_off_on_a_dated_day_posts_the_clock_alone(posted):
     day = _prep_day()
     title = _title(cog)
     assert f"{day:%a} {day.day} {day:%b}" in title and "<t:" not in title
-    before = _slots(cog.day_post(GUILD, DAY))
+    before = _slots(cog.day_embed(GUILD, DAY))
     assert "`00:00` open" in before and "<t:" not in before
 
     mt.save_style(cog.svs_conn, GUILD, "t")
     assert _style_row(cog) == (GUILD, mt.STYLE_KEY, "t")
     mt.save_style(cog.svs_conn, GUILD, mt.OFF_VALUE)
     assert _style_row(cog) is None
-    assert _title(cog) == title and _slots(cog.day_post(GUILD, DAY)) == before
+    assert _title(cog) == title and _slots(cog.day_embed(GUILD, DAY)) == before
 
 
 def test_short_time_keeps_the_clock_and_the_rewrite_does_not_ping(posted, monkeypatch):
@@ -135,7 +135,7 @@ def test_short_time_keeps_the_clock_and_the_rewrite_does_not_ping(posted, monkey
     message_id, kwargs = channel.edited[0]
     assert message_id == OLD_MESSAGE_ID
     _quiet(kwargs)
-    text = _slots(kwargs["view"])
+    text = _slots(kwargs["embed"])
     assert _title(cog) == title and "<t:" not in title
     assert f"`00:00` <t:{_instant(day, '00:00')}:t> open" in text
     assert f"`06:15` <t:{_instant(day, '06:15')}:t> [TestAlli] {_ltr('Alice')}" in text
@@ -149,7 +149,7 @@ def test_relative_uses_the_same_instant(posted, monkeypatch):
     _pick(_menu(cog), cog, "R")
 
     unix = _instant(_prep_day(), "00:00")
-    text = _slots(channel.edited[0][1]["view"])
+    text = _slots(channel.edited[0][1]["embed"])
     assert f"`00:00` <t:{unix}:R> open" in text and f"<t:{unix}:t>" not in text
     assert _style_row(cog) == (GUILD, mt.STYLE_KEY, "R")
 
@@ -159,7 +159,7 @@ def test_style_without_a_battle_saturday_stays_the_clock(posted, monkeypatch):
     monkeypatch.setattr(mp, "next_battle_saturday", lambda guild_id, now: None)
     title = _title(cog)
     mt.save_style(cog.svs_conn, GUILD, "t")
-    text = _slots(cog.day_post(GUILD, DAY))
+    text = _slots(cog.day_embed(GUILD, DAY))
     assert _title(cog) == title
     assert "`00:00` open" in text and "<t:" not in text
 
@@ -185,18 +185,19 @@ def test_dropdown_is_the_six_styles(posted):
     assert [option.value for option in options] == VALUES
 
 
-def test_a_full_day_drops_the_local_times_before_the_message_is_too_long(posted):
+def test_a_full_day_drops_the_local_times_before_the_message_is_too_long(posted, monkeypatch):
     cog, _channel = posted
+    monkeypatch.setattr(mp, "SLOTS_LIMIT", 3500)
     mt.save_style(cog.svs_conn, GUILD, "t")
-    assert "<t:" in _slots(cog.day_post(GUILD, DAY))
+    assert "<t:" in _slots(cog.day_embed(GUILD, DAY))
     slots = day_slots(cog.svs_conn, GUILD)
     for index, slot in enumerate(slots, start=100):
         cog.users_conn.execute("INSERT INTO users VALUES (?, '________________', '6')", (index,))
         _book(cog, index, DAY, slot, 6)
-    post = cog.day_post(GUILD, DAY)
+    post = cog.day_embed(GUILD, DAY)
     text = _slots(post)
     assert "<t:" not in text and all(f"`{slot}` [A Very Long" in text for slot in slots)
-    assert post.content_length() <= 4000
+    assert len(post) <= 6000
 
 
 @pytest.mark.parametrize("letter", ["d", "D", "x"])
@@ -207,7 +208,7 @@ def test_a_stored_date_only_or_unknown_letter_is_off(posted, letter):
         (GUILD, mt.STYLE_KEY, letter),
     )
     cog.svs_conn.commit()
-    text = _slots(cog.day_post(GUILD, DAY))
+    text = _slots(cog.day_embed(GUILD, DAY))
     assert mt.read_style(cog.svs_conn, GUILD) is None
     assert "`00:00` open" in text and "<t:" not in text
     assert _style_row(cog) == (GUILD, mt.STYLE_KEY, letter)
@@ -218,6 +219,6 @@ def test_the_timestamp_follows_the_day_leaders_choose(posted):
     mt.save_style(cog.svs_conn, GUILD, "t")
     set_day_number(cog.svs_conn, GUILD, DAY, 4)
     unix = _instant(prep_date(SATURDAY, 4), "00:00")
-    assert f"`00:00` <t:{unix}:t> open" in _slots(cog.day_post(GUILD, DAY))
+    assert f"`00:00` <t:{unix}:t> open" in _slots(cog.day_embed(GUILD, DAY))
     set_day_number(cog.svs_conn, GUILD, DAY, None)
-    assert "<t:" not in _slots(cog.day_post(GUILD, DAY))
+    assert "<t:" not in _slots(cog.day_embed(GUILD, DAY))

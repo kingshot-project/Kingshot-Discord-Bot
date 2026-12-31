@@ -441,8 +441,11 @@ async def test_startup_messages(sim):
     cog = sim.bot.get_cog("BotStartup")
     sim.bot.startup_dm_sent = sim.bot.no_dm = False
     await cog.on_ready()
-    message = await _last_dm(sim)
-    assert title(message).endswith("Your Alliances") and "**Test Alliance**\n-# " in text(message)
+    user = await sim.bot.fetch_user(sim.users["owner"].id)
+    status, alliances = [message.embeds[0] async for message in user.dm_channel.history(limit=2)][::-1]
+    assert status.title.endswith("Bot Successfully Activated") and "Command systems initialized" in status.description
+    assert alliances.title.endswith("Alliance Information (Page 1/1)")
+    assert "**Test Alliance**\n> " in alliances.description and "Gift System: " in alliances.description
 
 
 async def test_members_without_an_alliance(sim):
@@ -450,19 +453,20 @@ async def test_members_without_an_alliance(sim):
         _write("users", "INSERT INTO users (fid, nickname, alliance) VALUES (?, ?, ?)", fid, f"Lost{fid}", str(alliance))
     await sim.bot.get_cog("BotStartup").check_and_notify_orphans()
     message = await _last_dm(sim)
-    assert "4 members belonged" in text(message)
+    assert "Found **4** users linked" in text(message)
 
     async def answered(action):
         click = await action
         assert not click.raised and not click.logged and click.result.acknowledged
         return click.screen[0]
 
-    message = await answered(sim.select(message, "Pick who to handle", "Alliance ID 77"))
-    message = await answered(sim.select(message, "Move 2 members to", "Test Alliance"))
-    assert "Moved 2 members to Test Alliance." in text(message) and "2 members belonged" in text(message)
-    assert _read("users", "SELECT alliance FROM users WHERE fid = 901") == [(str(ALLIANCE_ID),)]
-    message = await answered(sim.click(await answered(sim.click(message, "Delete 2 Members")), "Delete"))
-    assert "Deleted 2 members." in text(message)
-    assert not _read("users", "SELECT 1 FROM users WHERE fid IN (903, 904)")
-    other = await answered(sim.click(await _last_dm(sim, "global"), "Leave as Is", user="global"))
-    assert "already handled this" in text(other)
+    message = await answered(sim.click(message, "View Details"))
+    assert "Alliance ID: 77 (1/3)" in title(message) and "`901` - Lost901" in text(message)
+    message = await answered(sim.click(await answered(sim.click(message, "Next")), "Delete These"))
+    assert not _read("users", "SELECT 1 FROM users WHERE fid = 903")
+    message = await answered(sim.click(await answered(sim.click(message, "Back")), "Reassign All"))
+    message = await answered(sim.select(message, "Select target alliance...", "Test Alliance"))
+    assert "Moved **3** users to **Test Alliance**." in text(message) and not labels(message)
+    assert _read("users", "SELECT DISTINCT alliance FROM users WHERE fid IN (901, 902, 904)") == [(str(ALLIANCE_ID),)]
+    other = await answered(sim.click(await _last_dm(sim, "global"), "Dismiss", user="global"))
+    assert "already handled by" in text(other)

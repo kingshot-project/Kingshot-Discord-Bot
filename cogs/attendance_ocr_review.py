@@ -16,7 +16,7 @@ from typing import Optional
 import discord
 
 from . import ui_v2
-from .pimp_my_bot import theme, menu_timeout, confirm_timeout, count_text
+from .pimp_my_bot import theme, menu_timeout, confirm_timeout
 from .bear_track import _isolate_rtl, _ltr_line
 from .alliance_member_edit import new_member_name_input, unknown_fid_refusal
 from .alliance_api_sync import look_up_new_member, store_new_member
@@ -341,7 +341,7 @@ class EventReviewView(ui_v2.MenuLayout):
                         + (f" {session.detected_time} UTC" if session.detected_time else ""))
         return " · ".join(bits)
 
-    def _facts(self, mark_own: bool = False) -> list[str]:
+    def _facts(self) -> list[str]:
         """The alliance's rank, the scoreboard, battle stats and MVPs, one text each."""
         session, facts = self.session, []
         if session.alliance_rank is not None:
@@ -351,9 +351,8 @@ class EventReviewView(ui_v2.MenuLayout):
             for i, card in enumerate(session.alliance_scores):
                 number = (f"#{card['rank']}" if card.get("rank") is not None
                           else f"{theme.warnIcon} {CARD_NUMBER_WORD.lower()} number missing")
-                own = " **(you)**" if mark_own and self._is_own_scoreboard_entry(card) else ""
                 legion = f" · {card['legion']}" if card.get("legion") else ""
-                lines.append(f"{'🥇🥈🥉'[i] if i < 3 else '•'} {number} {_card_name(card)}{own} · "
+                lines.append(f"{'🥇🥈🥉'[i] if i < 3 else '•'} {number} {_card_name(card)} · "
                              f"`{_format_int(card.get('score'))}`{legion}")
             facts.append("\n".join(lines))
         if session.stats:
@@ -576,9 +575,11 @@ class EventReviewView(ui_v2.MenuLayout):
             return
         if self.session.progress_message:
             try:
-                await ui_v2.change(self.session.progress_message, ui_v2.notice(
-                    "Nobody finished this review, so nothing was saved. Upload the screenshots again to start over.",
-                    title=f"{theme.hourglassIcon} Review Expired"))
+                await ui_v2.change(self.session.progress_message, ui_v2.embed_page(discord.Embed(
+                    title=f"{theme.warnIcon} Review session expired",
+                    description="No activity in this review for a while, so the session was discarded. "
+                                "**Upload the screenshots again** to start a fresh review.",
+                    color=theme.emColor2)))
             except discord.HTTPException:
                 pass
         self.session.cog.end_session(self.session.channel.id, self.session.uploader_id)
@@ -626,7 +627,9 @@ class EventReviewView(ui_v2.MenuLayout):
         await self.refresh(interaction)
 
     async def _on_cancel(self, interaction: discord.Interaction):
-        await ui_v2.notice("Nothing was saved.", title=f"{theme.deniedIcon} Upload Cancelled").display(interaction)
+        await ui_v2.embed_page(discord.Embed(
+            title=f"{theme.deniedIcon} Upload cancelled", description="Review discarded; nothing was saved.",
+            color=theme.emColor2)).display(interaction)
         self.session.cog.end_session(self.session.channel.id, self.session.uploader_id)
         self.stop()
 
@@ -689,11 +692,8 @@ class EventReviewView(ui_v2.MenuLayout):
                 f"{theme.deniedIcon} Submit failed: {e}", ephemeral=True,
             )
             return
-        if self.power_only:
-            post = self._power_snapshot_post()
-        else:
-            post = self._result_post(session_id)
-        await post.display(interaction)
+        embed = self._power_snapshot_embed() if self.power_only else self._result_embed(session_id)
+        await ui_v2.finish(interaction, embed)
         self.session.cog.end_session(self.session.channel.id, self.session.uploader_id)
         self.stop()
 
@@ -940,75 +940,96 @@ class EventReviewView(ui_v2.MenuLayout):
             ).fetchone()
             return int(row[0]) if row and row[0] is not None else None
 
-    def _power_snapshot_post(self) -> ui_v2.MenuLayout:
+    def _power_snapshot_embed(self) -> discord.Embed:
         cfg = EVENT_TYPES.get(self.session.event_type)
         matched = sorted((r for r in self.result_rows if r["fid"]), key=lambda r: -(r["value"] or 0))
         unmatched = len(self.result_rows) - len(matched)
-        lead = f"{theme.chartIcon} Power updated for {count_text(len(matched), 'player')}."
+        desc = [theme.upperDivider,
+                f"{theme.chartIcon} **Power updated for `{len(matched)}` player{'s' if len(matched) != 1 else ''}.**"]
         if unmatched:
-            lead += (f"\n{theme.warnIcon} {count_text(unmatched, 'unmatched row')} skipped. "
-                     "Upload again to assign them.")
-        deltas = alliance_power_changes.deltas_at([r["fid"] for r in matched], "power", self._last_ts)
-        lines = []
-        for r in matched:
-            line = f"**{_isolate_rtl(r.get('nickname') or r['name'])}** · `{_format_compact(r['value'])}`"
-            if r["fid"] in deltas:
-                line += f" {alliance_power_changes.format_delta(deltas[r['fid']]['pct'])}"
-            lines.append(_ltr_line(line))
-        return ui_v2.post(f"{theme.verifiedIcon} {cfg.label if cfg else self.session.event_type} · Power Saved",
-                          lead, *([ui_v2.listing(lines, "more players")] if lines else []), color=theme.emColor3)
+            desc.append(f"{theme.warnIcon} `{unmatched}` unmatched row{'s' if unmatched != 1 else ''} skipped. "
+                        "Re-upload to assign them.")
+        if matched:
+            deltas = alliance_power_changes.deltas_at([r["fid"] for r in matched], "power", self._last_ts)
+            lines = []
+            for r in matched:
+                line = f"• **{_isolate_rtl(r.get('nickname') or r['name'])}** — `{_format_compact(r['value'])}`"
+                if r["fid"] in deltas:
+                    line += f"  {alliance_power_changes.format_delta(deltas[r['fid']]['pct'])}"
+                lines.append(_ltr_line(line))
+            desc += [f"**{theme.listIcon} Updated Players**", ui_v2.listing(lines, "more players").content]
+        return discord.Embed(
+            title=f"{theme.verifiedIcon} {cfg.label if cfg else self.session.event_type} — Power Recorded",
+            description="\n".join([*desc, theme.lowerDivider]), color=theme.emColor1)
 
-    def _result_post(self, session_id: str) -> ui_v2.MenuLayout:
+    def _result_embed(self, session_id: str) -> discord.Embed:
         """The summary that stays in the channel after Submit."""
-        blocks = []
+        session = self.session
+        desc = [theme.upperDivider]
         if self.mode == "registration":
-            blocks.append(f"{theme.warnIcon} Registration saved. Upload the result mail to close the event.")
-        facts = self._facts(mark_own=True)
-        if facts:
-            blocks.append("\n\n".join(facts))
-        blocks.append("\n".join(self._result_summary(session_id)))
+            desc.append(f"{theme.warnIcon} Saved as **registration only**. "
+                        "Event will close when the result mail is uploaded.\n")
+        if session.alliance_rank is not None:
+            desc.append(f"**{theme.crownIcon} Alliance ranked No. {session.alliance_rank}**\n")
+        if session.alliance_scores:
+            desc.append(f"**{theme.shieldIcon} Alliance Scoreboard**")
+            for i, sc in enumerate(session.alliance_scores):
+                own = " **(you)**" if self._is_own_scoreboard_entry(sc) else ""
+                desc.append(f"{'🥇🥈🥉'[i] if i < 3 else '•'} #{sc['rank']} {_card_name(sc)}{own} — "
+                            f"`{_format_int(sc.get('score'))}`")
+            desc.append("")
+        if session.stats:
+            stats = [f"{_STAT_LABELS.get(k, k)}: `{_format_compact(v)}`" for k, v in session.stats.items()]
+            desc += [f"**{theme.chartIcon} Battle Stats**",
+                     *(" · ".join(stats[i:i + 4]) for i in range(0, len(stats), 4)), ""]
+        if session.mvps:
+            desc += [f"**{theme.crownIcon} MVPs**",
+                     *(f"• **{mvp['name']}** — {_STAT_LABELS.get(mvp['stat_key'], mvp['stat_key'])} "
+                       f"`{_format_compact(mvp['value'])}`" for mvp in session.mvps), ""]
+        desc += [*self._result_summary(session_id), ""]
 
         rows = self.result_rows if self.has_result else self.registered_rows
         if rows:
             name = (f"Top Scorers ({self.result_value_label})" if self.has_result
-                    else f"Registered by {self.registration_value_label}")
-            top = sorted(rows, key=lambda r: -r["value"])[:10]
-            lines = [_ltr_line(f"`#{i:>2}` **{_isolate_rtl(r['nickname'] or r['name'])}** · `{_format_int(r['value'])}`")
-                     for i, r in enumerate(top, start=1)]
+                    else f"Registered Players by {self.registration_value_label}")
+            desc.append(f"**{theme.listIcon} {name}**")
+            for i, r in enumerate(sorted(rows, key=lambda r: -r["value"])[:10], start=1):
+                desc.append(_ltr_line(f"`#{i:>2}` **{_isolate_rtl(r['nickname'] or r['name'])}** — "
+                                      f"`{_format_int(r['value'])}`"))
             if len(rows) > 10:
-                lines.append(f"-# …and {len(rows) - 10} more")
-            blocks.append("\n".join([f"{theme.listIcon} **{name}**", *lines]))
-        spaced = [part for block in blocks for part in (ui_v2.separator(), block)][1:]
-        return ui_v2.post(f"{theme.verifiedIcon} {self._title()}", *spaced, color=theme.emColor3)
+                desc.append(f"_…and {len(rows) - 10} more_")
+        return discord.Embed(title=f"{theme.verifiedIcon} {self._title()}",
+                             description="\n".join([*desc, theme.lowerDivider]), color=theme.emColor3)
 
     def _result_summary(self, session_id: str) -> list[str]:
         # Counts come from the merged view, so they match what the review showed at Submit.
-        lines = [f"{theme.membersIcon} **Participation**"]
+        lines = [f"**{theme.membersIcon} Participation & Performance**"]
         if self.mode == "registration":
-            unmatched = sum(1 for r in self.registered_rows if not r["fid"])
-            lines.append(f"{count_text(len(self.registered_rows), 'player')} registered"
-                         + (f", {unmatched} unmatched" if unmatched else ""))
+            matched = sum(1 for r in self.registered_rows if r["fid"])
+            unmatched = len(self.registered_rows) - matched
+            lines.append(f"`{len(self.registered_rows)}` combatants in the registration mail"
+                         + (f": `{matched}` matched to roster, `{unmatched}` unmatched" if unmatched else ""))
         else:
             counts = self._attendance_counts()
             present, absent, to_check = counts["present"], counts["absent"], counts["needs_review"]
-            lines.append(f"{present} of {present + absent} registered players scored, {absent} marked absent" if absent
-                         else f"{count_text(present, 'player')} scored")
+            lines.append(f"`{present}/{present + absent}` registered players scored · `{absent}` marked Absent" if absent
+                         else f"`{present}` players scored")
             if to_check:
-                lines.append(f"{theme.warnIcon} {to_check} played without a registration")
+                lines.append(f"{theme.warnIcon} `{to_check}` row(s) need review: present without a matching registration")
 
         rows, label = ((self.result_rows, self.result_value_label) if self.has_result
                        else (self.registered_rows, self.registration_value_label))
         total = sum(r["value"] for r in rows)
         if total:
             top = max(rows, key=lambda r: r["value"])
-            lines.append(f"**Total:** `{_format_compact(total)}` {label} · "
-                         f"**Average:** `{_format_compact(total // len(rows))}`")
-            lines.append(f"**Highest:** {_isolate_rtl(top['nickname'] or top['name'])} · `{_format_int(top['value'])}`")
+            lines.append(f"Total: `{_format_compact(total)}` {label} · Average: `{_format_compact(total // len(rows))}`")
+            lines.append(f"{'Top contributor' if self.has_result else 'Highest'}: "
+                         f"**{_isolate_rtl(top['nickname'] or top['name'])}** — `{_format_int(top['value'])}`")
             previous = self._previous_event_total(session_id) if self.has_result else None
             if previous:
                 change = (total - previous) / previous * 100
-                lines.append(f"{'📈' if change >= 0 else '📉'} `{change:+.1f}%` against the previous event "
-                             f"(`{_format_compact(previous)}`)")
+                lines.append(f"{'📈' if change >= 0 else '📉'} `{change:+.1f}%` vs previous event "
+                             f"(was `{_format_compact(previous)}`)")
         return lines
 
 

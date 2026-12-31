@@ -200,10 +200,14 @@ class Alliance(commands.Cog):
 
             first_time = make_first_admin(interaction.user.id)
             if first_time:
-                await interaction.response.send_message(view=ui_v2.post(
-                    f"{theme.newIcon} First Time Setup",
-                    f"The bot had no admins yet, so **{interaction.user.name}** is now its Global Admin.\n"
-                    "The Settings Menu opens in a moment."), ephemeral=True)
+                await interaction.response.send_message(embed=discord.Embed(
+                    title=f"{theme.newIcon} First Time Setup",
+                    description=(
+                        "This command has been used for the first time and no administrators were found.\n\n"
+                        f"**{interaction.user.name}** has been added as the Global Administrator.\n\n"
+                        "You can now access all administrative functions."
+                    ),
+                    color=theme.emColor3), ephemeral=True)
                 await asyncio.sleep(3)
 
             if not PermissionManager.is_admin(interaction.user.id)[0]:

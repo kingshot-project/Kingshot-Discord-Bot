@@ -11,23 +11,23 @@ DEFAULT_SETTINGS = {"max_events": 15, "timezone": "UTC", "use_user_timezone": 0,
 MAX_EVENTS = 30
 
 
-class BoardPost(ui_v2.MenuLayout):
-    """The board in its channel. Prev and Next work for everyone."""
+class BoardPager(ui_v2.Buttons):
+    """Previous and Next under a board. They work for everyone."""
 
-    def __init__(self, cog, board_id: int | None, content: str, updated: str = "", color: int = 0xFF0000,
-                 page: int = 0, pages: int = 1):
-        super().__init__(timeout=None)
+    def __init__(self, cog, board_id: int, page: int, pages: int):
         self.cog = cog
         self.board_id = board_id
         self.page = page
-        lines = content.split("\n")
-        self.show(ui_v2.text(f"## {theme.calendarIcon} Upcoming Events"),
-                  ui_v2.listing(lines, "lines. Show fewer events per page to see them all", 3600),
-                  *([ui_v2.note(updated)] if updated else []),
-                  *ui_v2.pager(page, pages, self._prev, self._next), color=color)
+        buttons = []
+        if page > 0:
+            buttons.append(ui_v2.button("Previous", self._prev, emoji=theme.prevIcon))
+        if page < pages - 1:
+            buttons.append(ui_v2.button("Next", self._next, emoji=theme.nextIcon))
+        super().__init__(*([ui_v2.row(*buttons)] if buttons else []))
 
     async def _turn(self, interaction: discord.Interaction, page: int):
-        await (await self.cog.board_page(self.board_id, page)).display(interaction)
+        embed, pager = await self.cog.board_post(self.board_id, page)
+        await interaction.response.edit_message(embed=embed, view=pager)
 
     async def _prev(self, interaction: discord.Interaction):
         await self._turn(interaction, self.page - 1)

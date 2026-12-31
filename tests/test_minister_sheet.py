@@ -908,8 +908,8 @@ def test_problem_rows_remember_the_name_from_the_sheet(conn, users):
 def test_an_import_posts_one_summary_to_the_minister_log_channel(cog, monkeypatch):
     sent = []
 
-    async def send(view, **_):
-        sent.append(v2_text(view))
+    async def send(embed, **_):
+        sent.append(v2_text(embed))
     cog.svs_conn.execute("INSERT OR REPLACE INTO reference (guild_id, context, context_id) VALUES (?, 'minister log channel', 55)", (GUILD,))
     cog.svs_conn.commit()
     cog.bot.get_channel = lambda channel_id: SimpleNamespace(send=send)

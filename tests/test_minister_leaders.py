@@ -689,7 +689,7 @@ def get_application_draft(cog, fid):
 # --- Edit Slots --------------------------------------------------------------------------------
 
 
-SIX_HOURS = "Pick six hours of the day"
+SIX_HOURS = "Pick a six-hour block…"
 
 
 def edit_page(cog, **kwargs):
@@ -944,8 +944,8 @@ def test_clearing_the_leaders_channel_removes_the_panel(cog, channels, signups):
 def test_publish_posts_the_placed_schedule_to_the_minister_log_channel(cog, monkeypatch):
     sent = []
 
-    async def send(view, **_):
-        sent.append(v2_text(view))
+    async def send(embed, **_):
+        sent.append(v2_text(embed))
     cog.svs_conn.execute("INSERT OR REPLACE INTO reference (guild_id, context, context_id) VALUES (?, 'minister log channel', 55)", (GUILD,))
     cog.svs_conn.commit()
     cog.bot.get_channel = lambda channel_id: SimpleNamespace(send=send)

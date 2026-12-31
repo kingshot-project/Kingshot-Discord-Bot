@@ -498,12 +498,18 @@ class AllianceIDChannel(commands.Cog):
             await store_new_member(member, fid)
 
             await message.add_reaction(theme.verifiedIcon)
-            level = f"{theme.levelIcon} Level: {format_furnace_level(furnace_lv)}\n" if furnace_lv else ""
-            await message.reply(view=ui_v2.post(
-                f"{theme.verifiedIcon} {nickname} was added",
-                f"{theme.fidIcon} ID: `{fid}`\n{level}"
-                f"{theme.globeIcon} Kingdom: {kid if kid is not None else 'not known yet'}",
-                color=theme.emColor3), allowed_mentions=ui_v2.NO_PINGS)
+            level = f"**{theme.levelIcon} Level:** `{format_furnace_level(furnace_lv)}`\n" if furnace_lv else ""
+            await message.reply(embed=discord.Embed(
+                title=f"{theme.verifiedIcon} Member Successfully Added",
+                description=(
+                    f"{theme.upperDivider}\n"
+                    f"**{theme.fidIcon} ID:** `{fid}`\n"
+                    f"**{theme.userIcon} Name:** `{nickname}`\n"
+                    f"{level}"
+                    f"**{theme.globeIcon} Kingdom:** `{kid if kid is not None else 'pending resolution'}`\n"
+                    f"{theme.lowerDivider}"
+                ),
+                color=theme.emColor3))
 
             await self.log_action(
                 "ADD_MEMBER",

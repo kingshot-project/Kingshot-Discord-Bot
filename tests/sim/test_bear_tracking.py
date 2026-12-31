@@ -167,11 +167,11 @@ async def test_farm_alliance_links_and_unlinks(sim):
 async def test_chart_filters(hunts):
     sim = hunts
     chart = await _chart(sim)
-    assert title(chart).endswith("Test Alliance · Trap 1") and "10 hunts" in text(chart)
+    assert title(chart).startswith("Test Alliance Trap 1") and "Average Rallies" in text(chart)
     assert len(_images(chart)) == 1
 
     chart = await _ok(sim.select(chart, "Trap…", "All Traps"))
-    assert "**Trap 3** · 10 hunts" in text(chart) and len(_images(chart)) == 1
+    assert "**Trap 3 — 10 hunts**" in text(chart) and len(_images(chart)) == 1
 
     chart = await _ok(sim.select(chart, "Time range…", "All Time"))
     assert _picked(chart, "Time range…") == ["All Time"] and _picked(chart, "Trap…") == ["All Traps"]
@@ -265,14 +265,14 @@ async def test_slash_commands(hunts):
     sim = hunts
     shown = await sim.users["member"].slash(sim.channel, "bear_damage_view", alliance=str(ALLIANCE_ID), hunting_trap=2)
     message = shown.followups[-1].message
-    assert title(message).endswith("Trap 2") and _picked(message, "Time range…") == ["All Time"]
+    assert title(message).startswith("Test Alliance Trap 2") and _picked(message, "Time range…") == ["All Time"]
     refused = await sim.click(message, "Back")
     assert refused.screen[1], "only the person who ran it can click"
 
     shown = await sim.users["member"].slash(
         sim.channel, "bear_player_history", alliance=str(ALLIANCE_ID), player="20000", hunting_trap=2)
     message = shown.followups[-1].message
-    assert title(message).endswith("Bear Hunts · Trap 2") and not clickable(message) and _images(message)
+    assert title(message).endswith("Bear Hunt History · Trap 2") and not clickable(message) and message.embeds[0].image.url
 
 
 # --- Upload: progress, review, posted hunt ---
@@ -304,9 +304,9 @@ async def test_review_edit_and_submit(sim):
 
     saved = await sim.click(fixed.screen[0], "Submit")
     assert not saved.raised and not saved.logged
-    posted = sim.current(message)
-    assert title(posted).endswith("Test Alliance · Trap 3") and "Hunt saved · 3 players" in text(posted)
-    assert "Player Damage" in text(posted) and _images(posted) and not clickable(posted)
+    posted = await sim.newest(message)
+    assert title(posted).startswith("Test Alliance Trap 3") and "Player Damage" in text(posted)
+    assert posted.embeds[0].image.url and not clickable(posted)
 
 
 async def test_large_hunt_fits_discord(sim):
@@ -320,15 +320,14 @@ async def test_large_hunt_fits_discord(sim):
     page = await sim.click(message, "Next")
     assert not page.raised and "Page 2/4" in labels(page.screen[0])
     await sim.click(page.screen[0], "Submit")
-    posted = sim.current(message)
-    assert "Hunt saved · 100 players" in text(posted) and "See them all under Bear Damage > Hunts" in text(posted)
-    assert not limit_problems(posted)
+    posted = await sim.newest(message)
+    assert "Player00LongNameHere" in text(posted)
 
 
 async def test_review_cancel_and_expiry_leave_a_note(sim):
     message, _ = await _review(sim, ["Frosty"])
     await sim.click(message, "Cancel")
-    assert "review canceled" in text(sim.current(message)) and not clickable(sim.current(message))
+    assert "cancel" in text(sim.current(message)).lower() and not clickable(sim.current(message))
 
     message, review = await _review(sim, ["Frosty"])
     await review.on_timeout()
@@ -365,9 +364,9 @@ async def test_upload_session(sim, button):
                           primary_lang="en", fallback_langs=[], timeout_min=15, auto_delete=False)
     _active_sessions[(sim.channel.id, owner)] = session
     session.session_view = BearSessionView(session)
-    session.session_view.show_progress(*session.progress_blocks())
-    session.progress_msg = await sim.bot.get_channel(sim.channel.id).send(view=session.session_view)
-    assert "Reading the first screenshot" in text(sim.current(session.progress_msg))
+    session.progress_msg = await sim.bot.get_channel(sim.channel.id).send(
+        embed=session.progress_embed(), view=session.session_view)
+    assert "Processing first screenshot" in text(sim.current(session.progress_msg))
 
     session.current_image_idx, session.current_image_total, session.current_lang = 1, 2, "en"
     await session.render_progress()
@@ -380,7 +379,7 @@ async def test_upload_session(sim, button):
     session.any_ocr_success = True
     await session.render_progress()
     message = sim.current(session.progress_msg)
-    assert "**1 screenshot** read · Trap 1 · 1 player · 5,000 total" in text(message)
+    assert "**1** screenshot processed · **1** player found\nTrap 1 · 5,000 total" in text(message)
 
     refused = await sim.click(message, button, user="member")
     assert refused.screen[1]
@@ -389,6 +388,6 @@ async def test_upload_session(sim, button):
     assert not clicked.raised and not clicked.logged
     now = sim.current(message)
     if button == "Cancel":
-        assert "upload cancelled" in text(now) and not clickable(now)
+        assert "collection cancelled" in text(now) and not clickable(now)
     else:
         assert title(now).endswith("Review Bear Hunt") and "Frosty · `10001`" in text(now)

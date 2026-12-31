@@ -67,7 +67,7 @@ def test_player_history_without_records_replies(monkeypatch):
         cog, inter, alliance="5", player="7", hunting_trap=None))
 
     assert followups, "the no-records embed must actually be delivered"
-    assert "No hunts recorded" in followups[0]["view"].children[0].children[1].content
+    assert "No damage records" in followups[0]["embed"].description
 
 
 def test_damage_view_rejects_malformed_date(monkeypatch):

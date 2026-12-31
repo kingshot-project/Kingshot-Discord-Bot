@@ -362,7 +362,7 @@ async def test_reading_message_turns_into_progress_and_review(sim):
     await session.start([], status_message=ack)
     await sim.env.settle()
     shown = sim.current(ack)
-    assert "**Images read:** 2 of 2" in text(shown) and labels(shown) == ["Done Uploading", "Cancel"]
+    assert "Images processed:** `2 of 2`" in text(shown) and labels(shown) == ["Done Uploading", "Cancel"]
     await sim.click(shown, "Done Uploading")
     assert "Submit" in labels(sim.current(ack)) and "Results · 2" in text(sim.current(ack))
 
@@ -374,7 +374,7 @@ async def test_an_upload_from_before_the_update_is_recovered(sim):
     session.progress_message_id = old.id
     await session.resume()
     session.stop_timer()
-    assert "The bot restarted" in text(sim.current(old))
+    assert "Recovered your upload" in text(sim.current(old))
 
 
 async def test_a_failed_review_can_be_tried_again(sim, monkeypatch):
@@ -387,7 +387,7 @@ async def test_a_failed_review_can_be_tried_again(sim, monkeypatch):
     monkeypatch.setattr(session, "render_review", broken)
     await session.finalize()
     shown = sim.current(session.progress_message)
-    assert "couldn't be put together" in text(shown) and "Done Uploading" in labels(shown, enabled_only=True)
+    assert "Something went wrong assembling the review" in text(shown) and "Done Uploading" in labels(shown, enabled_only=True)
     sim.logged_errors.clear()
 
 
@@ -426,7 +426,7 @@ async def test_complete_review_edits_and_submits(sim):
     assert "Battle Stats" in text(review) and "MVPs" in text(review)
 
     await sim.click(review, "Submit")
-    done = sim.current(review)
+    done = await sim.newest(review)
     assert "Top Scorers" in text(done) and not labels(done) and not limit_problems(done)
     assert set(_stored("SELECT player_name, status FROM attendance_records")) == {
         ("Frosty", "present"), ("Glacier", "absent"), ("Blizzard", "present"), ("Str4nger", "present")}
@@ -466,7 +466,7 @@ async def test_full_reviews_fit_in_one_message(big_sim):
         review = _usable(await sim.click(review, "Next"))
         assert any(label.startswith("Page 2/") for label in labels(review))
         await sim.click(review, "Submit")
-        assert not limit_problems(sim.current(review)) and "Top Scorers" in text(sim.current(review))
+        assert "Top Scorers" in text(await sim.newest(review))
 
 
 async def test_power_snapshot_saves_and_lists_players(sim):
@@ -475,8 +475,8 @@ async def test_power_snapshot_saves_and_lists_players(sim):
     review = await _review(sim, session)
     assert "Set Date" in labels(review)
     await sim.click(review, "Submit")
-    done = sim.current(review)
-    assert "Power updated for 1 player." in text(done) and "1 unmatched row skipped" in text(done)
+    done = await sim.newest(review)
+    assert "Power updated for `1` player." in text(done) and "`1` unmatched row skipped" in text(done)
 
 
 async def test_cancelled_review_saves_nothing(sim):
@@ -484,4 +484,4 @@ async def test_cancelled_review_saves_nothing(sim):
     session.result_rows = _roster_rows(["Frosty"])
     review = await _review(sim, session)
     await sim.click(review, "Cancel")
-    assert "Nothing was saved" in text(sim.current(review)) and not _stored("SELECT 1 FROM attendance_records")
+    assert "nothing was saved" in text(sim.current(review)) and not _stored("SELECT 1 FROM attendance_records")

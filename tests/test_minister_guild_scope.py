@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cogs.minister_post import DayPost
+from cogs.minister_post import DayPostButtons
 from cogs.minister_schedule import MinisterSchedule, WAITING_FOR_SERVER
 from cogs.minister_signup import (
     book_slot,
@@ -78,7 +78,7 @@ def test_a_second_server_keeps_its_own_booking_channel_and_setting():
 def test_direct_message_gets_the_server_only_reply():
     click = Click()
     click.guild = None
-    post = DayPost(SimpleNamespace(), DAY, "fcfs", False)
+    post = DayPostButtons(SimpleNamespace(), DAY, "fcfs", False)
     assert asyncio.run(post.interaction_check(click)) is False
     assert click.told == [SERVER_ONLY]
 

@@ -21,7 +21,7 @@ from .alliance_member_operations import (
 from .alliance_menu import AllianceLayout, alliance_options, may_manage
 from .db_helpers import alliance_name_of
 from .bear_track import _isolate_rtl, _ltr_line
-from .bot_level_mapping import format_furnace_level
+from .bot_level_mapping import LEVEL_MAPPING, format_furnace_level
 from .permission_handler import PermissionManager
 from .pimp_my_bot import count_text, menu_timeout, theme
 
@@ -306,12 +306,15 @@ class ManageMembersView(AllianceLayout):
         if not picked:
             return []
         one, primary = len(picked) == 1, discord.ButtonStyle.primary
+        linked = any(m["discord_id"] for m in picked)
         return [
             ui_v2.text(f"{theme.pinIcon} **{count_text(len(picked), 'member')} selected:** "
                        f"{selected_members_text(picked)}"),
             ui_v2.row(
                 ui_v2.button("Edit", self._on_edit, style=primary, emoji=theme.editListIcon, disabled=not one),
-                ui_v2.button("Discord", self._on_discord, style=primary, emoji=theme.linkIcon, disabled=not one),
+                ui_v2.button("Discord", self._on_discord, style=primary, emoji=theme.linkIcon) if one else
+                ui_v2.button("Unlink", self._on_unlink, style=discord.ButtonStyle.danger, emoji=theme.linkIcon,
+                             disabled=not linked),
                 ui_v2.button("Discipline", self._on_discipline, style=primary, emoji=theme.warnIcon,
                              disabled=not one),
                 ui_v2.button("Transfer", self._on_transfer, style=primary, emoji=theme.transferIcon,
@@ -392,6 +395,28 @@ class ManageMembersView(AllianceLayout):
         if member:
             await MemberDiscordView(self, member).display(interaction)
 
+    async def _on_unlink(self, interaction: discord.Interaction):
+        linked = [m for m in self.selected() if m["discord_id"]]
+        await ui_v2.ConfirmPage(
+            f"Unlink {count_text(len(linked), 'member')} from Discord?",
+            f"In **{self.alliance_name}**: {selected_members_text(linked)}\nThey stay in the alliance. "
+            "If you might want the links back, use **Export** first to save them.",
+            "Remove Links", self._unlink, self.refresh, user_id=self.original_user_id,
+            icon=theme.minusIcon).display(interaction)
+
+    async def _unlink(self, interaction: discord.Interaction):
+        if not await may_manage(interaction, self.alliance_id):
+            return
+        self.members = load_members(self.alliance_id)
+        linked = [m for m in self.selected() if m["discord_id"]]
+        await interaction.response.defer()
+        await asyncio.to_thread(discord_link.clear_discord_users, [m["fid"] for m in linked])
+        logger.info(f"Bulk unlink: {len(linked)} members in {self.alliance_name}")
+        await post_member_action(self.cog.bot, self.alliance_id, f"{theme.linkIcon} Discord Links Removed",
+                                 self.alliance_name, interaction.user, linked)
+        await self.refresh(interaction, f"{theme.verifiedIcon} Unlinked {count_text(len(linked), 'member')} "
+                                        "from Discord.")
+
     async def _on_discipline(self, interaction: discord.Interaction):
         """The notes open in a private message, because this menu is visible to the channel."""
         member = await self._one(interaction)
@@ -444,7 +469,7 @@ class ManageMembersView(AllianceLayout):
         await interaction.response.defer()
         await asyncio.to_thread(remove_members, self.alliance_id, [m["fid"] for m in gone])
         logger.info(f"Bulk remove: {len(gone)} members from {self.alliance_name}")
-        await post_member_action(self.cog.bot, self.alliance_id, f"{theme.minusIcon} Members Removed",
+        await post_member_action(self.cog.bot, self.alliance_id, f"{theme.trashIcon} Bulk Member Removal",
                                  self.alliance_name, interaction.user, gone)
         await self.refresh(interaction, f"{theme.verifiedIcon} Removed {count_text(len(gone), 'member')}.")
 
@@ -648,9 +673,34 @@ EXPORT_COLUMNS = {
 }
 
 
+def export_fields(columns) -> list[tuple[str, str]]:
+    return [field for key in EXPORT_COLUMNS if key in columns for field in EXPORT_COLUMNS[key][1]]
+
+
+def export_embed(name: str, members: list[dict], columns, file_type: str) -> discord.Embed:
+    """The message that comes with the file."""
+    embed = discord.Embed(
+        title=f"{theme.chartIcon} Alliance Member Export",
+        description=(
+            f"**Alliance:** {name}\n"
+            f"**Export Date:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"**Total Members:** {len(members)}\n"
+            f"**Format:** {file_type.upper()}\n"
+            f"**Columns:** {', '.join(title for _, title in export_fields(columns))}\n"
+        ),
+        color=theme.emColor1)
+    fields = [field for field, _ in export_fields(columns)]
+    levels = [member["furnace_lv"] for member in members if member["furnace_lv"]] if "furnace_lv" in fields else []
+    if levels:
+        highest, average = (LEVEL_MAPPING.get(level, str(level)) for level in (max(levels), sum(levels) // len(levels)))
+        embed.add_field(name=f"{theme.chartIcon} Statistics",
+                        value=f"**Highest TC:** {highest}\n**Average TC:** {average}", inline=False)
+    return embed
+
+
 def members_file(name: str, members: list[dict], columns, file_type: str) -> discord.File:
     """A CSV or TSV table of the members with the picked EXPORT_COLUMNS."""
-    fields = [field for key in EXPORT_COLUMNS if key in columns for field in EXPORT_COLUMNS[key][1]]
+    fields = export_fields(columns)
     output = io.StringIO()
     writer = csv.writer(output, delimiter="\t" if file_type == "tsv" else ",")
     writer.writerow([title for _, title in fields])
@@ -747,13 +797,13 @@ class ExportMembersView(ui_v2.MenuLayout):
         if not members:
             await self.refresh(interaction, f"{theme.warnIcon} There are no members to export.")
             return
-        text = f"{theme.exportIcon} **{name}** · {count_text(len(members), 'member')}"
+        embed = export_embed(name, members, self.columns, self.file_type)
         try:
-            await interaction.user.send(text, file=members_file(name, members, self.columns, self.file_type))
+            await interaction.user.send(embed=embed, file=members_file(name, members, self.columns, self.file_type))
             notice = f"{theme.verifiedIcon} The file was sent to you as a direct message."
         except discord.HTTPException:  # direct messages are off
             await interaction.followup.send(
-                text, file=members_file(name, members, self.columns, self.file_type), ephemeral=True)
+                embed=embed, file=members_file(name, members, self.columns, self.file_type), ephemeral=True)
             notice = f"{theme.verifiedIcon} The file is below. Only you can see it."
         await self.refresh(interaction, notice)
 

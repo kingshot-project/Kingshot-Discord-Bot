@@ -660,12 +660,13 @@ class MinisterMenu(commands.Cog):
         return f"{theme.verifiedIcon} Switched to **{SLOT_MODE_NAMES[new_mode]}**. {moved}"
 
     async def log_slot_migration(self, guild_id: int, user, old_mode: int, new_mode: int, migrations):
-        lines = [f"`{old}` to `{new}` on {day}" for _, day, old, new in migrations[:20]]
+        lines = [f"`{old}` → `{new}` - {day}" for _, day, old, new in migrations[:20]]
         if len(migrations) > 20:
-            lines.append(f"…and {len(migrations) - 20} more")
+            lines.append(f"... and {len(migrations) - 20} more")
         await self.bot.get_cog("MinisterPost").send_log(
-            guild_id, f"Time slot mode changed from {SLOT_MODE_NAMES[old_mode]} to {SLOT_MODE_NAMES[new_mode]}",
-            f"{count_text(len(migrations), 'booking')} moved:\n" + "\n".join(lines), user, "Changed by", "emColor4")
+            guild_id, f"Time Slot Mode Changed: {SLOT_MODE_NAMES[old_mode]} → {SLOT_MODE_NAMES[new_mode]}",
+            f"**Migrated {len(migrations)} reservations:**\n\n" + "\n".join(lines), user, "Changed by",
+            discord.Color.orange())
         await self.bot.get_cog("MinisterSchedule").log_change(
             guild_id, action_type="time_slot_mode_change", user=user,
             additional_data=json.dumps({"old_mode": old_mode, "new_mode": new_mode, "migrations_count": len(migrations)}))

@@ -304,7 +304,7 @@ def test_submit_saves_confirms_and_refreshes(cog):
     text = shown_text(interaction)
     assert "13:00 to 20:00 UTC" in text and "**Research speedups:** 1,500" in text and "**Gems:** 200" in text
     assert mp.NO_SLOT_YET in text
-    assert interaction.labels == ["Edit Application", "Change Tag", "Withdraw"]
+    assert interaction.labels == ["Edit Application", "Withdraw", "Change Tag"]
     assert cog.refreshed == [DAY] and cog.logged == []
 
 
@@ -323,7 +323,7 @@ def test_confirmation_shows_assigned_slot(cog):
     interaction = fake_interaction(private=False)
     run(cog.show_my_slot(interaction, DAY))
     assert "**Your slot:** 14:15 UTC" in shown_text(interaction)
-    assert interaction.labels == ["Edit Application", "Change Tag", "Withdraw"]
+    assert interaction.labels == ["Edit Application", "Withdraw", "Change Tag"]
 
 
 def test_my_slot_application_is_read_only_when_closed(cog):
@@ -384,21 +384,21 @@ def test_apply_header_counts_applications(cog):
     set_day_number(cog.svs_conn, GUILD, DAY, 2)
     submit(cog, fake_interaction())
     save_application(cog.svs_conn, GUILD, 2, DAY, 1, 4, {}, "button", NOW)
-    assert "· 2 applied" in v2_text(cog.day_post(GUILD, DAY))
+    assert "· 2 applied" in v2_text(cog.day_embed(GUILD, DAY))
 
 
 def test_apply_click_starts_identity_flow(cog):
     upsert_player(cog.svs_conn, 1, discord_id=3)
     interaction = fake_interaction(private=False)
-    run(mp.DayPost(cog, DAY, "apply", False).signup_clicked(interaction))
+    run(mp.DayPostButtons(cog, DAY, "apply", False).signup_clicked(interaction))
     assert isinstance(interaction.modal, mp.TagModal)
 
 
 def test_applications_post_to_the_minister_log_channel(cog, monkeypatch):
     sent = []
 
-    async def send(view, allowed_mentions):
-        sent.append(v2_text(view).splitlines())
+    async def send(embed, allowed_mentions):
+        sent.append([embed.title, *embed.description.splitlines(), embed.author.name])
 
     async def avatar(fid):
         return "https://example.invalid/avatar.png"
@@ -409,9 +409,9 @@ def test_applications_post_to_the_minister_log_channel(cog, monkeypatch):
     submit(cog, fake_interaction())
     submit(cog, fake_interaction(), window=(14, 22), answers={"Research speedups": "2k", "Gems": "200"})
     run(cog.withdraw(fake_interaction(), DAY, 1))
-    assert [lines[0] for lines in sent] == [f"## Application sent for {DAY}", f"## Application changed for {DAY}",
-                                            f"## Application withdrawn from {DAY}"]
-    assert sent[0][2:5] == ["Online 13:00 to 20:00 UTC", "Research speedups: 1,500 days", "Gems: 200"]
-    assert sent[1][2:5] == ["Online 14:00 to 22:00 UTC (was 13:00 to 20:00 UTC)", "Research speedups: 2,000 days (was 1,500 days)",
+    assert [lines[0] for lines in sent] == [f"Application sent for {DAY}", f"Application changed for {DAY}",
+                                            f"Application withdrawn from {DAY}"]
+    assert sent[0][2:5] == ["Online 13:00 to 20:00 UTC", "Research speedups: 1,500", "Gems: 200"]
+    assert sent[1][2:5] == ["Online 14:00 to 22:00 UTC (was 13:00 to 20:00 UTC)", "Research speedups: 2,000 (was 1,500)",
                             "Gems: 200"]
-    assert sent[2][-1] == "-# Withdrawn by Admin"
+    assert sent[2][-1] == "Withdrawn by Admin"

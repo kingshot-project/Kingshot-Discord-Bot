@@ -11,6 +11,7 @@ import os
 import csv
 import io
 import re
+import time
 from contextlib import closing
 from . import discord_link, ui_v2
 from .permission_handler import PermissionManager
@@ -286,11 +287,11 @@ class _MemberAddProgress:
         self.message = message
         self._fails = 0
 
-    async def edit(self, layout):
+    async def edit(self, embed):
         if self.message is None:
             return
         try:
-            await self.message.edit(view=layout)
+            await self.message.edit(embed=embed)
             self._fails = 0
         except Exception as e:
             self._fails += 1
@@ -308,6 +309,7 @@ class MemberAddReport:
     def __init__(self, alliance_name: str, total: int):
         self.alliance_name = alliance_name
         self.total = total
+        self.started = time.time()
         self.added = []     # (fid, name)
         self.failed = []    # fid
         self.existing = []  # (fid, name)
@@ -316,42 +318,55 @@ class MemberAddReport:
     def done(self) -> int:
         return len(self.added) + len(self.failed) + len(self.existing)
 
-    def _results(self) -> list[str]:
-        return [f"{icon} **{label}: {len(names)}**" + (f"\n{_join_names(names)}" if names else "")
-                for icon, label, names in (
-                    (theme.verifiedIcon, "Added", [name for _, name in self.added]),
-                    (theme.deniedIcon, "Failed", self.failed),
-                    (theme.warnIcon, "Already in an alliance", [name for _, name in self.existing]))]
+    def _embed(self, title: str, description: str, color) -> discord.Embed:
+        embed = discord.Embed(title=title, description=description, color=color)
+        for name, names in ((f"{theme.verifiedIcon} Successfully Added", [name for _, name in self.added]),
+                            (f"{theme.deniedIcon} Failed", self.failed),
+                            (f"{theme.warnIcon} Already Exists", [name for _, name in self.existing])):
+            embed.add_field(name=f"{name} ({len(names)}/{self.total})", value=_join_names(names), inline=False)
+        return embed
 
-    def progress(self, *notes: str) -> ui_v2.MenuLayout:
-        return ui_v2.post(f"{theme.hourglassIcon} Adding Members to {self.alliance_name}",
-                          "\n".join([f"{self.done} of {self.total} done", *notes]), *self._results())
+    def progress(self, *notes: str) -> discord.Embed:
+        return self._embed(
+            f"{theme.userIcon} User Addition Progress",
+            "\n".join([f"Processing {self.total} members for **{self.alliance_name}**...", *notes,
+                       f"\n**Progress:** `{self.done}/{self.total}`"]), theme.emColor1)
 
-    def result(self, *notes: str) -> ui_v2.MenuLayout:
-        return ui_v2.post(f"{theme.verifiedIcon} Members Added to {self.alliance_name}", *notes, *self._results(),
-                          color=theme.emColor3 if self.added or not self.failed else theme.emColor2)
+    def result(self, waiting: int = 0) -> discord.Embed:
+        return self._embed(
+            f"{theme.verifiedIcon} User Addition Completed",
+            "\n".join([f"Process completed for {self.total} members.",
+                       f"**Processing Time:** {time.time() - self.started:.1f} seconds",
+                       *([f"{theme.listIcon} **Operations still in queue:** {waiting}"] if waiting else [])]),
+            discord.Color.green())
 
-    def log(self, admin_name: str, admin_id) -> ui_v2.MenuLayout:
+    def log(self, admin_name: str, admin_id) -> discord.Embed:
         """The Activity Log post, with the IDs."""
-        return ui_v2.post(
-            f"{theme.addIcon} Members Added",
-            f"{theme.allianceIcon} {self.alliance_name}\n{theme.userIcon} By {admin_name} (`{admin_id}`)",
-            *(f"{icon} **{label}: {len(ids)}**\n{_join_names(ids)}" for icon, label, ids in (
-                (theme.verifiedIcon, "Added", [f"{name} ({fid})" for fid, name in self.added]),
-                (theme.deniedIcon, "Failed", self.failed),
-                (theme.warnIcon, "Already in an alliance", [f"{name} ({fid})" for fid, name in self.existing]))
-              if ids),
-            color=theme.emColor3)
+        description = (
+            f"**Alliance:** {self.alliance_name}\n"
+            f"**Administrator:** {admin_name} (`{admin_id}`)\n"
+            f"**Date:** {datetime.now():%Y-%m-%d %H:%M:%S}\n\n"
+            f"**Results:**\n"
+            f"{theme.verifiedIcon} Successfully Added: {len(self.added)}\n"
+            f"{theme.deniedIcon} Failed: {len(self.failed)}\n"
+            f"{theme.warnIcon} Already Exists: {len(self.existing)}\n"
+        )
+        for label, ids in (("Added", [fid for fid, _ in self.added]), ("Failed", self.failed),
+                           ("Already Existing", [fid for fid, _ in self.existing])):
+            if ids:
+                description += f"\n**{label} IDs:**\n```\n{_join_names(ids)}\n```"
+        return discord.Embed(title=f"{theme.userIcon} Members Added to Alliance", description=description,
+                             color=theme.emColor3)
 
 
-async def _post_alliance_log(bot, alliance_id, layout) -> None:
+async def _post_alliance_log(bot, alliance_id, embed) -> None:
     """Posts to the alliance's Activity Log channel, if it has one."""
     try:
         with closing(sqlite3.connect('db/settings.sqlite', timeout=30.0)) as conn:
             row = conn.execute("SELECT channel_id FROM alliance_logs WHERE alliance_id = ?", (alliance_id,)).fetchone()
         channel = bot.get_channel(int(row[0])) if row and row[0] else None
         if channel:
-            await ui_v2.send(channel, layout)
+            await ui_v2.send(channel, embed)
     except Exception as e:
         logger.error(f"Alliance log post failed: {e}")
 
@@ -359,11 +374,20 @@ async def _post_alliance_log(bot, alliance_id, layout) -> None:
 async def post_member_action(bot, alliance_id, title, alliance_name, user, members, extra="",
                              actor_label="Administrator") -> None:
     """Notes a removal or transfer in the Activity Log."""
-    about = [f"{theme.allianceIcon} {alliance_name}", *([extra] if extra else []),
-             f"{theme.userIcon} {actor_label}: {user.name} (`{user.id}`)"]
-    await _post_alliance_log(bot, alliance_id, ui_v2.post(
-        title, "\n".join(about),
-        ui_v2.listing([f"- {m['nickname'] or '(no name)'} (`{m['fid']}`)" for m in members]), color=theme.emColor2))
+    listed = "\n".join(f"ID{i}: {m['fid']} - {m['nickname']}" for i, m in enumerate(members[:20], 1))
+    if len(members) > 20:
+        listed += f"\n... and {len(members) - 20} more"
+    await _post_alliance_log(bot, alliance_id, discord.Embed(
+        title=title,
+        description=(
+            f"**Alliance:** {alliance_name}\n"
+            f"**{actor_label}:** {user.name} (`{user.id}`)\n"
+            f"**Date:** {datetime.now():%Y-%m-%d %H:%M:%S}\n"
+            f"{extra}"
+            f"**Total Members:** {len(members)}\n\n"
+            "**Members:**\n```\n" + listed + "\n```"
+        ),
+        color=theme.emColor2))
 
 
 async def transfer_members(bot, user, members, source, target, actor_label="Administrator"):
@@ -383,10 +407,10 @@ async def transfer_members(bot, user, members, source, target, actor_label="Admi
     allowed = set(fids)
     moved = [m for m in members if m['fid'] in allowed]
     for alliance_id, name, extra in (
-        (source_id, source_name, f"{theme.forwardIcon} Moved to {target_name}"),
-        (target_id, target_name, f"{theme.importIcon} Came from {source_name}"),
+        (source_id, source_name, f"**Transferred To:** {target_name}\n"),
+        (target_id, target_name, f"**Transferred From:** {source_name}\n"),
     ):
-        await post_member_action(bot, alliance_id, f"{theme.transferIcon} Members Transferred", name, user, moved,
+        await post_member_action(bot, alliance_id, f"{theme.allianceIcon} Member Transfer", name, user, moved,
                                  extra, actor_label)
     return lock_ok, locked_kid, moved, skipped
 
@@ -486,10 +510,10 @@ class AllianceMemberOperations(commands.Cog):
         report = MemberAddReport(alliance_name, len(parse_member_ids(ids)))
         if interaction.response.is_done():
             message = await interaction.followup.send(
-                view=report.progress(), ephemeral=True, wait=True, allowed_mentions=ui_v2.NO_PINGS)
+                embed=report.progress(), ephemeral=True, wait=True, allowed_mentions=ui_v2.NO_PINGS)
         else:
             await interaction.response.send_message(
-                view=report.progress(), ephemeral=True, allowed_mentions=ui_v2.NO_PINGS)
+                embed=report.progress(), ephemeral=True, allowed_mentions=ui_v2.NO_PINGS)
             message = await interaction.original_response()
 
         # Enqueue the operation, attaching the live message for progress updates
@@ -513,8 +537,9 @@ class AllianceMemberOperations(commands.Cog):
         position = process_queue.get_position(process_id)
         if position and position > 1:
             await _MemberAddProgress(message).edit(report.progress(
-                f"{theme.listIcon} Place {position} in the queue",
-                "-# If this takes longer than 14 minutes, the result is sent to you as a direct message"))
+                f"{theme.listIcon} **Queue position:** {position} of {self._get_queue_size()}",
+                f"{theme.warnIcon} If processing takes longer than ~14 minutes "
+                f"(Discord ephemeral expiry), the final result will be DM'd to you."))
 
     def _insert_member(self, fid, nickname, furnace_lv, kid, alliance_id, power, combat_power):
         # Roll back on failure: this connection lives as long as the cog and would hold the lock.
@@ -607,7 +632,7 @@ class AllianceMemberOperations(commands.Cog):
         async def show_progress():
             waiting = self._get_queue_size()
             await progress.edit(report.progress(
-                *([f"-# {count_text(waiting, 'other task')} waiting"] if waiting else [])))
+                *([f"{theme.listIcon} **Operations in queue:** {waiting}"] if waiting else [])))
 
         try:
             shown_ids = ', '.join(ids_list[:20]) + (f"... ({len(ids_list)} total)" if len(ids_list) > 20 else "")
@@ -653,7 +678,7 @@ class AllianceMemberOperations(commands.Cog):
             logger.error(f"member_add: adding members to {alliance_name} failed: {e}")
             self._log_add(f"CRITICAL ERROR: {e}\n{'='*50}")
 
-        await progress.edit(report.result())
+        await progress.edit(report.result(self._get_queue_size()))
         await self._notify_invoker_if_headless(progress.message, invoker_id, report)
 
     def _checkpoint(self, process_queue, process_id: int, details: dict, report: MemberAddReport):
@@ -672,8 +697,13 @@ class AllianceMemberOperations(commands.Cog):
             return
         try:
             user = self.bot.get_user(invoker_id) or await self.bot.fetch_user(invoker_id)
-            await ui_v2.send(user, report.result(
-                "-# Sent here because the progress message could no longer be updated"))
+            await ui_v2.send(user, discord.Embed(
+                description=(
+                    f"{theme.warnIcon} Your earlier member-add operation resumed after a bot restart. "
+                    f"The original progress message is no longer reachable, so here is the final result:"
+                ),
+                color=theme.emColor2))
+            await ui_v2.send(user, report.result())
         except Exception as e:
             logger.warning(f"member_add: could not DM invoker {invoker_id} with headless result ({e})")
 

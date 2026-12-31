@@ -229,42 +229,41 @@ class ManageNotifications(ui_v2.MenuLayout):
         await self.menu._back_here(interaction)
 
 
-class PausedNotificationsNotice(ui_v2.MenuLayout):
-    """The DM about notifications the bot paused. Its buttons keep working after a restart."""
+class PausedNotificationsNotice(ui_v2.Buttons):
+    """The buttons of the DM about notifications the bot paused. They keep working after a restart."""
 
-    def __init__(self, system, paused_at: str, guild_id: int, content: str = ""):
-        super().__init__(timeout=None)
+    def __init__(self, system, paused_at: str, guild_id: int):
         self.system = system
         self.batch = (paused_at, guild_id)
-        turn_on = ui_v2.button("Turn On Again", self._turn_on, emoji=theme.verifiedIcon,
-                               style=discord.ButtonStyle.success)
-        delete = ui_v2.button("Delete Them", self._delete, emoji=theme.trashIcon, style=discord.ButtonStyle.danger)
+        turn_on = ui_v2.button("Re-enable", self._turn_on, emoji=theme.verifiedIcon, style=discord.ButtonStyle.success)
+        delete = ui_v2.button("Delete Permanently", self._delete, emoji=theme.trashIcon,
+                              style=discord.ButtonStyle.danger)
         turn_on.custom_id = f"notif_q|re|{paused_at}|{guild_id}"  # | because the time contains :
         delete.custom_id = f"notif_q|del|{paused_at}|{guild_id}"
-        self.show(ui_v2.header(theme.warnIcon, "Notifications Paused"), ui_v2.text(content or "…"), ui_v2.separator(),
-                  ui_v2.row(turn_on, delete), color=theme.emColor2)
+        super().__init__(ui_v2.row(turn_on, delete))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if PermissionManager.is_admin(interaction.user.id)[0]:
             return True
-        await ui_v2.tell(interaction, f"{theme.deniedIcon} Only bot admins can do this.")
+        await ui_v2.tell(interaction, f"{theme.deniedIcon} Only bot admins can act on this notice.")
         return False
 
-    async def _finish(self, interaction: discord.Interaction, sql: str, done: str):
+    async def _finish(self, interaction: discord.Interaction, sql: str, what: str, done: str):
         try:
             self.system.cursor.execute(f"{sql} WHERE auto_disabled_at = ? AND guild_id = ? AND is_enabled = 0", self.batch)
             changed = self.system.cursor.rowcount
             self.system.conn.commit()
         except sqlite3.Error as e:
             logger.error(f"Paused notifications: {e}")
-            await ui_v2.tell(interaction, f"{theme.deniedIcon} That didn't work. The error was written to the bot log.")
+            await ui_v2.tell(interaction, f"{theme.deniedIcon} Could not {what}: {e}")
             return
-        await ui_v2.notice(f"{theme.verifiedIcon} {done} {count_text(changed, 'notification')}." if changed
-                           else f"{theme.infoIcon} This was already taken care of.").display(interaction)
+        await interaction.response.edit_message(
+            content=f"{theme.verifiedIcon} {done} **{changed}** notification(s)." if changed
+            else f"{theme.infoIcon} Already resolved. Nothing matched.", embed=None, view=None)
 
     async def _turn_on(self, interaction: discord.Interaction):
         await self._finish(interaction, "UPDATE bear_notifications SET is_enabled = 1, auto_disabled_at = NULL",
-                           "Turned on")
+                           "re-enable", "Re-enabled")
 
     async def _delete(self, interaction: discord.Interaction):
-        await self._finish(interaction, "DELETE FROM bear_notifications", "Deleted")
+        await self._finish(interaction, "DELETE FROM bear_notifications", "delete", "Permanently deleted")

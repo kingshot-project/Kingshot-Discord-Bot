@@ -76,7 +76,7 @@ class WCommand(commands.Cog):
             return None
         return row, alliance_name_of(row[2])
 
-    async def _live_profile(self, fid: str, user_id: int) -> ui_v2.MenuLayout:
+    async def _live_profile(self, fid: str, user_id: int) -> discord.Embed:
         is_admin, _ = await asyncio.to_thread(PermissionManager.is_admin, user_id)
         if not is_admin:
             return _not_found(NOT_IN_AN_ALLIANCE)
@@ -93,8 +93,8 @@ ADD_THEM = "Pick your alliance under Alliances and add them in Manage Members, a
 LOOKUP_FAILED = "Player Sync couldn't look them up right now."
 
 
-def _not_found(text) -> ui_v2.MenuLayout:
-    return ui_v2.page(ui_v2.text(f"{theme.infoIcon} {text}"))
+def _not_found(text) -> discord.Embed:
+    return discord.Embed(description=f"{theme.infoIcon} {text}", color=theme.emColor1)
 
 
 def render_fields(entries) -> str:
@@ -123,25 +123,32 @@ def api_entries(furnace_lv, power, power_age="", troops=None) -> list:
     ]
 
 
-def profile_page(name: str, fid, state, entries, source: str, avatar_url=None) -> ui_v2.MenuLayout:
-    title = ui_v2.header(theme.userIcon, name)
-    facts = ui_v2.text(render_fields([
-        (f"{theme.fidIcon} ID", f"`{fid}`"),
-        (f"{theme.globeIcon} Kingdom", f"`{state if state is not None else 'unknown'}`"), *entries]))
-    has_picture = avatar_url and avatar_url.startswith(("http://", "https://"))
-    top = [discord.ui.Section(title, facts, accessory=discord.ui.Thumbnail(avatar_url))] if has_picture else [title, facts]
-    return ui_v2.page(*top, ui_v2.separator(), ui_v2.note(source))
+def profile_embed(name: str, fid, state, entries, footer: str, avatar_url=None) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"{theme.userIcon} {name}",
+        description=(
+            f"{theme.upperDivider}\n"
+            f"**{theme.fidIcon} ID:** `{fid}`\n"
+            f"**{theme.globeIcon} Kingdom:** `{state if state is not None else 'unknown'}`\n"
+            f"{theme.middleDivider}\n"
+            f"{render_fields(entries)}{theme.lowerDivider}\n"
+        ),
+        color=theme.emColor1)
+    if avatar_url and avatar_url.startswith(("http://", "https://")):
+        embed.set_thumbnail(url=avatar_url)
+    embed.set_footer(text=footer)
+    return embed
 
 
-def live_profile(fid, found: dict) -> ui_v2.MenuLayout:
+def live_profile(fid, found: dict) -> discord.Embed:
     entries = api_entries(found.get("furnace_lv"), found.get("power"), troops=found)
-    return profile_page(
+    return profile_embed(
         new_member_name(found.get('nickname'), fid), fid, found.get("kid"),
         entries, f"Live lookup {theme.verifiedIcon}", found.get("avatar_url"),
     )
 
 
-def stored_profile(fid, row, alliance_name) -> ui_v2.MenuLayout:
+def stored_profile(fid, row, alliance_name) -> discord.Embed:
     (nickname, kid, _alliance, power_val, power_ts, combat_power_val, combat_power_ts,
      discord_id_val, discord_id_ts, furnace_lv, avatar_url, synced_at, *troop_values) = row
     linked_age = _relative_age(discord_id_ts)
@@ -154,8 +161,8 @@ def stored_profile(fid, row, alliance_name) -> ui_v2.MenuLayout:
          if discord_id_val else None),
         (f"{theme.timeIcon} Last synced", _relative_age(synced_at) or None),
     ]
-    return profile_page(new_member_name(nickname, fid), fid, kid, entries, f"Stored profile {theme.verifiedIcon}",
-                        avatar_url)
+    return profile_embed(new_member_name(nickname, fid), fid, kid, entries, f"Stored profile {theme.verifiedIcon}",
+                         avatar_url)
 
 
 async def setup(bot):

@@ -207,9 +207,12 @@ def render_info_message(channel_id: int) -> str:
         f"{theme.importIcon} **Upload event screenshots here**",
         "",
         f"{theme.listIcon} **Supported screenshots**",
+        theme.upperDivider,
         *(f"• **{EVENT_TYPES[et].label}**  ·  {_EVENT_LOCATIONS[et]}" for et in enabled),
+        theme.lowerDivider,
         "",
         f"{theme.warnIcon} **Before you upload**",
+        theme.upperDivider,
         "• One event at a time. Upload all screenshots for a single event together. "
         "For Swordland Showdown/Tri-Alliance Clash, include BOTH the registration mail AND the result mail "
         "in the same drop so the bot can match registered combatants to their scores.",
@@ -220,6 +223,7 @@ def render_info_message(channel_id: int) -> str:
         "• Save your current event before starting the next upload.",
         "• Set your in-game interface language to **English** before "
         "taking screenshots. Other languages aren't supported yet.",
+        theme.lowerDivider,
         "",
         f"{theme.lockIcon} **Upload permission:** "
         f"{'Admins only' if admin_only else 'Anyone in this channel'}",

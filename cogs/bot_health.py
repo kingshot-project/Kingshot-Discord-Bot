@@ -1122,8 +1122,11 @@ class BotHealth(commands.Cog):
             self.logger.error(f"Failed to fetch restart message: {e}")
             return
 
-        done = ui_v2.notice(f"The bot is back online. It took **{int(elapsed)}s**. Run `/settings` to continue.",
-                            title=f"{theme.verifiedIcon} Restart Complete", color=theme.emColor3)
+        done = ui_v2.embed_page(discord.Embed(
+            title=f"{theme.verifiedIcon} Restart Complete",
+            description=(f"The bot is back online. Took **{int(elapsed)}s**.\n\n"
+                         f"_Run `/settings` to continue managing the bot._"),
+            color=theme.emColor3))
         try:
             await ui_v2.change(message, done)
         except Exception as e:

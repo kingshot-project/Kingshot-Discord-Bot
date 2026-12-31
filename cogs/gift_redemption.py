@@ -282,7 +282,8 @@ async def handle_gift_validate_process(cog, process):
     if message:
         try:
             processing_message = await ui_v2.send(
-                channel, ui_v2.post(f"{theme.refreshIcon} Checking Gift Code", f"Trying `{giftcode}`…"))
+                channel, discord.Embed(title=f"{theme.refreshIcon} Processing Gift Code...",
+                                       description=f"Validating `{giftcode}`", color=theme.emColor1))
         except Exception:
             pass
 
@@ -610,8 +611,9 @@ class _StateScanProgress:
             if channel is not None:
                 try:
                     message = await channel.fetch_message(int(saved[1]))
-                    self.messages[alliance_id] = message
-                    return message
+                    if not message.flags.components_v2:  # can't be edited into an embed
+                        self.messages[alliance_id] = message
+                        return message
                 except discord.NotFound:
                     pass  # admin deleted it - fall through and post a fresh one
 
@@ -619,7 +621,8 @@ class _StateScanProgress:
         channel = self.cog.bot.get_channel(channel_id) if channel_id else None
         if channel is None:
             return None
-        message = await ui_v2.send(channel, ui_v2.post(f"{theme.searchIcon} Detecting Member Kingdoms", "Starting…"))
+        message = await ui_v2.send(channel, discord.Embed(
+            title=f"{theme.searchIcon} Detecting Member Kingdoms", description="...", color=theme.emColor1))
         self.messages[alliance_id] = message
         self.posted[alliance_id] = [channel.id, message.id]
         if self.on_post:
@@ -631,25 +634,38 @@ class _StateScanProgress:
         alliance_id, nickname = await asyncio.to_thread(self._member_info, fid)
         if alliance_id is None or self.quiet:
             return nickname
-        layout = ui_v2.post(f"{theme.searchIcon} Detecting Member Kingdoms",
-                            f"{theme.membersIcon} **Members checked:** `{self.checked}/{self.total}`\n{body}")
+        embed = discord.Embed(
+            title=f"{theme.searchIcon} Detecting Member Kingdoms",
+            description=(
+                f"{theme.upperDivider}\n"
+                f"{theme.membersIcon} **Members checked:** `{self.checked}/{self.total}`\n"
+                f"{body}\n{theme.lowerDivider}"
+            ),
+            color=theme.emColor1)
         try:
             message = await self._message_for(alliance_id)
             if message is not None:
-                await ui_v2.change(message, layout)
+                await ui_v2.change(message, embed)
         except Exception as e:
             self.cog.logger.warning(f"GiftOps: could not update scan progress for {alliance_id}: {e}")
         return nickname
 
     async def finish(self, details):
         """Close out every posted message so none is left mid-scan."""
-        layout = ui_v2.post(f"{theme.verifiedIcon} Member Kingdom Detection Complete",
-                            f"{theme.membersIcon} **Members checked:** `{self.total}`\n{_scan_result_lines(details)}")
+        embed = discord.Embed(
+            title=f"{theme.verifiedIcon} Member Kingdom Detection Complete",
+            description=(
+                f"{theme.upperDivider}\n"
+                f"{theme.membersIcon} **Members checked:** `{self.total}`\n"
+                f"{_scan_result_lines(details)}\n"
+                f"{theme.lowerDivider}"
+            ),
+            color=theme.emColor1)
         for alliance_id in list(self.posted):
             try:
                 message = await self._message_for(alliance_id)
                 if message is not None:
-                    await ui_v2.change(message, layout)
+                    await ui_v2.change(message, embed)
             except Exception as e:
                 self.cog.logger.warning(
                     f"GiftOps: could not close scan progress for {alliance_id}: {e}")
@@ -831,23 +847,29 @@ async def _notify_state_resolve_done(cog, details):
     unknown = ("Your API and the scan couldn't place the members still unknown. They may have left "
                "the game or be in a kingdom outside the scan range." if used_api else
                "Members still unknown have either left the game or are in a kingdom outside the scan range.")
-    tail = []
-    if unresolved:
-        tail.append(f"{theme.infoIcon} {unknown} Remove them, widen the range under **Kingdom Scan**, "
-                    f"or set a kingdom by hand under **Members to Fix**.")
+    tail = (
+        f"\n\n{theme.infoIcon} {unknown} Remove them, widen the range under **Kingdom Scan**, "
+        f"or set a kingdom by hand under **Members to Fix**."
+        if unresolved else ""
+    )
     via_api = f" ({details.get('api_found', 0)} through your API)" if used_api else ""
     waiting = details.get('not_looked_up', 0) if details.get('limit_reached') else 0
     if waiting:
-        tail.append(f"{theme.infoIcon} Your API's daily request limit was reached, so `{waiting}` "
-                    f"{plural(waiting, 'member')} weren't looked up yet. Press **Scan These Now** "
-                    f"again tomorrow, or switch **Kingdom Scan** on and it continues by itself.")
-    layout = ui_v2.post(
-        f"{theme.verifiedIcon} Kingdom Scan Finished",
-        f"Checked {count_text(details['total'], 'member')} with a missing or wrong kingdom.",
-        _scan_result_lines(details, via_api),
-        *([ui_v2.separator(), *tail] if tail else []))
+        tail += (f"\n\n{theme.infoIcon} Your API's daily request limit was reached, so `{waiting}` "
+                 f"{plural(waiting, 'member')} weren't looked up yet. Press **Scan These Now** "
+                 f"again tomorrow, or switch **Kingdom Scan** on and it continues by itself.")
+    embed = discord.Embed(
+        title=f"{theme.verifiedIcon} Kingdom Scan Finished",
+        description=(
+            f"Checked {count_text(details['total'], 'member')} "
+            f"with a missing or wrong kingdom.\n\n"
+            f"{theme.upperDivider}\n"
+            f"{_scan_result_lines(details, via_api)}\n"
+            f"{theme.lowerDivider}{tail}"
+        ),
+        color=theme.emColor1)
     try:
-        await _dm_global_admins(cog, layout)
+        await _dm_global_admins(cog, embed)
     except Exception as e:
         cog.logger.exception(f"GiftOps: could not DM the kingdom scan result: {e}")
 
@@ -859,32 +881,36 @@ async def _react(message, icon):
         pass  # the message is gone by now, or a permission is missing
 
 
+def _code_reply(title, message, giftcode, *lines, color):
+    """The reply to a gift code someone posted."""
+    return discord.Embed(title=title, color=color, description="\n".join([
+        "**Gift Code Details**", theme.upperDivider,
+        f"{theme.userIcon} **Sender:** {message.author.mention}",
+        f"{theme.giftIcon} **Gift Code:** `{giftcode}`", *lines, theme.lowerDivider]))
+
+
 async def _send_existing_code_response(message, giftcode):
-    await ui_v2.send(message.channel, ui_v2.post(
-        f"{theme.infoIcon} Gift Code Already Known",
-        f"{theme.giftIcon} **Gift code:** `{giftcode}`\n"
-        f"{theme.userIcon} **Shared by:** {message.author.mention}"))
+    await ui_v2.send(message.channel, _code_reply(
+        f"{theme.infoIcon} Gift Code Already Known", message, giftcode,
+        f"{theme.editListIcon} **Status:** Already in database.", color=theme.emColor1))
     await _react(message, theme.infoIcon)
 
 
 async def _send_validation_response(message, giftcode, is_valid, validation_msg, processing_message=None):
     if is_valid:
-        title, icon, color = "Gift Code Added", theme.verifiedIcon, theme.emColor3
+        title, icon, color, extra = "Gift Code Validated", theme.verifiedIcon, theme.emColor3, []
     elif is_valid is False:
         title, icon, color = "Invalid Gift Code", theme.deniedIcon, theme.emColor2
+        extra = [f"{theme.editListIcon} **Action:** Code not added to database"]
     else:
-        title, icon, color = "Gift Code Saved", theme.warnIcon, theme.emColor4
-    layout = ui_v2.post(
-        f"{icon} {title}",
-        f"{theme.giftIcon} **Gift code:** `{giftcode}`\n"
-        f"{theme.userIcon} **Shared by:** {message.author.mention}\n"
-        f"{icon} **Status:** {validation_msg}",
-        *([PENDING_REVALIDATION_NOTICE] if is_valid is None else []), color=color)
+        title, icon, color = "Gift Code Added (Validating)", theme.warnIcon, discord.Color.yellow()
+        extra = [f"\n{PENDING_REVALIDATION_NOTICE}"]
+    embed = _code_reply(f"{icon} {title}", message, giftcode, f"{icon} **Status:** {validation_msg}", *extra, color=color)
 
     if processing_message:
-        await ui_v2.change(processing_message, layout)
+        await ui_v2.change(processing_message, embed)
     else:
-        await ui_v2.send(message.channel, layout)
+        await ui_v2.send(message.channel, embed)
     await _react(message, icon)
 
 
@@ -897,8 +923,8 @@ async def _process_auto_use(cog, giftcode):
         await enqueue_redemption(cog, giftcode=giftcode, alliance_id=alliance_id, source='auto')
 
 
-async def _dm_global_admins(cog, layout):
-    """DM `layout` to every global admin; per-admin failures are logged, not raised."""
+async def _dm_global_admins(cog, embed):
+    """DM `embed` to every global admin; per-admin failures are logged, not raised."""
     try:
         cog.settings_cursor.execute("SELECT id FROM admin WHERE is_initial = 1")
         admin_ids = [row[0] for row in cog.settings_cursor.fetchall()]
@@ -908,7 +934,7 @@ async def _dm_global_admins(cog, layout):
         try:
             admin_user = await cog.bot.fetch_user(admin_id)
             if admin_user:
-                await ui_v2.send(admin_user, layout)
+                await admin_user.send(embed=embed)
         except Exception as e:
             cog.logger.exception(f"Error DMing admin {admin_id}: {e}")
 
@@ -931,9 +957,11 @@ async def start_auto_redemption(cog, giftcode, *, source):
         except Exception as e:
             cog.logger.exception(f"Error queueing auto-redemption for code {giftcode} to alliance {alliance_id}: {e}")
 
-    await _dm_global_admins(cog, ui_v2.post(
-        f"{theme.verifiedIcon} Automatic Redemption Started",
-        f"`{giftcode}` works. Redeeming it for {count_text(len(alliance_ids), 'alliance')}.", color=theme.emColor3))
+    await _dm_global_admins(cog, discord.Embed(
+        title=f"{theme.verifiedIcon} Auto-Redemption Started",
+        description=f"Code `{giftcode}` has been validated and auto-redemption is now starting for {len(alliance_ids)} alliance(s).",
+        color=theme.emColor3,
+        timestamp=datetime.now()))
 
 
 async def _revalidation_loop(cog, giftcode, source):
@@ -1025,12 +1053,14 @@ def _build_batch_progress(batch):
              + (f" ({info['codes_completed']}/{len(giftcodes)} codes)" if len(giftcodes) > 1 else "")
              for info in alliances.values()]
     completed = sum(info['status'] in ('completed', 'error') for info in alliances.values())
-    code_display = count_text(len(giftcodes), "gift code") if len(giftcodes) > 1 else f"`{giftcodes[0]}`"
-    done = completed == len(alliances)
-    return ui_v2.post(
-        f"{theme.giftIcon} Redemption {'Complete' if done else 'Progress'}",
-        f"Redeeming {code_display} · {completed} of {count_text(len(alliances), 'alliance')} done",
-        ui_v2.listing(lines, more="more alliances"), color=theme.emColor3 if done else theme.emColor1)
+    several = len(giftcodes) > 1
+    code_display = f"ALL ({len(giftcodes)} codes)" if several else f"`{giftcodes[0]}`"
+    return discord.Embed(
+        title=f"{theme.giftIcon} Batch Redemption Progress",
+        description=f"**Gift Code{'s' if several else ''}:** {code_display}\n"
+                    f"**Progress:** {completed}/{len(alliances)} alliances\n\n"
+                    + ui_v2.listing(lines, more="more alliances").content,
+        color=theme.emColor3 if completed == len(alliances) else discord.Color.blue())
 
 
 async def _update_batch_progress(cog, batch):
@@ -1227,7 +1257,7 @@ _PDI = chr(0x2069)
 _LRM = chr(0x200E)  # strong LTR mark; left-aligns a line that contains RTL text
 
 BREAKDOWN_NAMES_MAX = 10  # a longer group in the error breakdown shows only its count
-POST_TEXT_MAX = 3800  # of Discord's 4000 per message, the title needs some too
+EMBED_TEXT_MAX = 4096
 
 
 def _iso(text) -> str:
@@ -1291,34 +1321,40 @@ async def post_redemption_summary(cog, channel, alliance_id, alliance_name, gift
     if channel is None or not s["enabled"]:
         return
 
-    async def _post(icon, result, count, *parts, color):
+    head = f"Alliance: **{alliance_name}**"
+
+    async def _post(embed):
         try:
-            await ui_v2.send(channel, ui_v2.post(f"{icon} {result} ({count})",
-                                                 f"`{giftcode}` · **{alliance_name}**", *parts, color=color), silent=True)
+            await ui_v2.send(channel, embed, silent=True)
         except Exception as e:
             cog.logger.exception(f"GiftOps: Error posting redemption summary for {alliance_id}: {e}")
 
     if s["success"] and successful_users:
-        await _post(theme.verifiedIcon, "Redeemed", len(successful_users),
-                    _summary_names_block([_iso(n) for n in successful_users], 3700), color=theme.emColor3)
+        block = _summary_names_block([_iso(n) for n in successful_users], 3800)
+        await _post(discord.Embed(
+            title=f"{theme.verifiedIcon} Redeemed - {giftcode} ({len(successful_users)})",
+            description=f"{head}\n\n{block}", color=theme.emColor3))
 
     if s["already"] and already_used_users:
-        await _post(theme.giftIcon, "Already Redeemed", len(already_used_users),
-                    _summary_names_block([_iso(n) for n in already_used_users], 3700), color=theme.emColor1)
+        block = _summary_names_block([_iso(n) for n in already_used_users], 3800)
+        await _post(discord.Embed(
+            title=f"{theme.giftIcon} Already Redeemed - {giftcode} ({len(already_used_users)})",
+            description=f"{head}\n\n{block}", color=theme.emColor1))
 
     if s["failed"] and failed_users_dict:
         by_reason = {}
         for fid, (nick, reason, _cycles) in failed_users_dict.items():
             by_reason.setdefault(reason, []).append(f"{_iso(nick)} ({fid})")
-        parts, room = [], 3600
+        embed = discord.Embed(
+            title=f"{theme.deniedIcon} Failed - {giftcode} ({len(failed_users_dict)})",
+            description=head, color=theme.emColor2)
         for reason, names in sorted(by_reason.items(), key=lambda kv: len(kv[1]), reverse=True):
-            part = f"**{reason}**\n{_summary_names_block(names, 1024)}"
-            if len(parts) >= 24 or len(part) > room:
-                parts.append(ui_v2.note("More players are listed in Redemption History"))
+            value = _summary_names_block(names, 1024)
+            if len(embed.fields) >= 24 or len(embed) + len(reason) + len(value) > 5800:
+                embed.add_field(name="…", value="More players listed in Redemption History.", inline=False)
                 break
-            parts.append(part)
-            room -= len(part)
-        await _post(theme.deniedIcon, "Failed", len(failed_users_dict), *parts, color=theme.emColor2)
+            embed.add_field(name=f"{theme.deniedIcon} {reason}", value=value, inline=False)
+        await _post(embed)
 
 
 def batch_insert_user_giftcodes(cog, user_giftcode_data):
@@ -1704,7 +1740,7 @@ def _removal_blocked_text(flagged, roster, cap):
         body = ("That many at once usually means the player data was wrong, not that people "
                 "left. They're flagged instead, so you can check them under "
                 "**Member Kingdoms -> Members to Fix** and remove anyone who really moved by hand.")
-    return f"{lead}\n\n{body}"
+    return f"{lead}\n{theme.upperDivider}\n{body}\n{theme.lowerDivider}"
 
 
 async def post_removal_blocked(cog, alliance_id, flagged, roster, cap=None):
@@ -1713,8 +1749,9 @@ async def post_removal_blocked(cog, alliance_id, flagged, roster, cap=None):
         channel = cog.bot.get_channel(_log_channel_id(alliance_id))
         if channel is None:
             return
-        await ui_v2.send(channel, ui_v2.post(
-            f"{theme.warnIcon} Auto-removal Held Back", _removal_blocked_text(flagged, roster, cap)))
+        await ui_v2.send(channel, discord.Embed(
+            title=f"{theme.warnIcon} Auto-removal Held Back",
+            description=_removal_blocked_text(flagged, roster, cap), color=theme.emColor1))
     except Exception as e:
         cog.logger.warning(
             f"GiftOps: could not post auto-removal warning for alliance {alliance_id}: {e}")
@@ -1727,10 +1764,12 @@ async def post_removal_summary(cog, alliance_id, members):
         if channel is None:
             return
         listed = _summary_names_block(
-            [f"{_iso(nick)} (`{fid}`)" for fid, nick in members], 3700, overflow="see the bot log")
-        await ui_v2.send(channel, ui_v2.post(
-            f"{theme.membersIcon} Members Removed ({len(members)})",
-            "No longer in this alliance's kingdom (transferred):", listed))
+            [f"{_iso(nick)} (`{fid}`)" for fid, nick in members], 3800, overflow="see the bot log")
+        await ui_v2.send(channel, discord.Embed(
+            title=f"{theme.membersIcon} Member Auto-removed ({len(members)})",
+            description=f"No longer in this alliance's kingdom (transferred):\n"
+                        f"{theme.upperDivider}\n{listed}\n{theme.lowerDivider}",
+            color=theme.emColor1))
     except Exception as e:
         cog.logger.warning(
             f"GiftOps: could not post auto-removal log for alliance {alliance_id}: {e}")
@@ -1919,23 +1958,31 @@ async def _send_scan_results_message(cog, channel: discord.TextChannel, results:
         alliance_name = row[0] if row else f"Alliance {alliance_id}"
 
         new, old = [], []
-        for icon, label, verdict, key in ((theme.verifiedIcon, "Working", True, 'existing_valid'),
-                                          (theme.deniedIcon, "Invalid", False, 'existing_invalid'),
-                                          (theme.warnIcon, "Still being checked", None, 'existing_pending')):
-            found = [code for code, valid in results['validation_results'].items() if valid is verdict]
+        for icon, label, old_label, verdict, key in (
+                (theme.verifiedIcon, "Valid Codes", "Previously Valid", True, 'existing_valid'),
+                (theme.deniedIcon, "Invalid Codes", "Previously Invalid", False, 'existing_invalid'),
+                (theme.warnIcon, "Validating", "Validating", None, 'existing_pending')):
+            found = [f"`{code}`" for code, valid in results['validation_results'].items() if valid is verdict]
+            if len(found) > 5:  # keeps the message short
+                found[5:] = [f"... and {len(found) - 5} more"]
             if found:
-                more = f" and {len(found) - 5} more" if len(found) > 5 else ""  # keeps the message short
-                new.append(f"{icon} **{label} ({len(found)}):** " + ", ".join(f"`{code}`" for code in found[:5]) + more)
+                count = sum(valid is verdict for valid in results['validation_results'].values())
+                new.append("\n".join([f"{icon} **{label} ({count}):**", *(f"  • {code}" for code in found)]))
             if results[key]:
-                old.append(f"{icon} **{label}:** {len(results[key])}")
+                old.append(f"{icon} {old_label}: {len(results[key])}")
 
-        await ui_v2.send(channel, ui_v2.post(
-            f"{theme.searchIcon} Channel History Scan",
-            f"**{alliance_name}** · {count_text(results['total_codes_found'], 'gift code')} in "
-            f"{count_text(results['messages_scanned'], 'message')}",
-            *(["**New codes**\n" + "\n".join(new)] if new else []),
-            *(["**Already known**\n" + "\n".join(old)] if old else []),
-            ui_v2.note("The reaction on each message shows how its code did")))
+        embed = discord.Embed(
+            title=f"{theme.searchIcon} History Scan Results",
+            description=f"**Alliance:** {alliance_name}\n**Channel:** #{channel.name}", color=theme.emColor1)
+        embed.add_field(name=f"{theme.chartIcon} Scan Summary",
+                        value=f"**Messages Scanned:** {results['messages_scanned']}\n"
+                              f"**Total Codes Found:** {results['total_codes_found']}", inline=False)
+        if new:
+            embed.add_field(name=f"{theme.newIcon} New Codes Validated", value="\n\n".join(new), inline=False)
+        if old:
+            embed.add_field(name=f"{theme.listIcon} Previously Found Codes", value="\n".join(old), inline=False)
+        embed.set_footer(text="History scan complete. Check message reactions for individual code status.")
+        await ui_v2.send(channel, embed)
 
     except Exception as e:
         cog.logger.exception(f"Error sending scan results message: {e}")
@@ -2026,9 +2073,10 @@ async def _apply_periodic_result(cog, giftcode, current_status, status, test_fid
         cog.cursor.execute("DELETE FROM user_giftcodes WHERE giftcode = ? AND fid = ?", (giftcode, test_fid))
         cog.conn.commit()
         unshare_code(cog, giftcode)
-        await _dm_global_admins(cog, ui_v2.post(
-            f"{theme.deniedIcon} Gift Code Expired",
-            f"`{giftcode}` stopped working and was marked invalid ({status}).", color=theme.emColor2))
+        await _dm_global_admins(cog, discord.Embed(
+            title=f"{theme.deniedIcon} Gift Code Invalidated",
+            description=f"Code `{giftcode}` has been invalidated during periodic validation.\nStatus: {status}",
+            color=theme.emColor2, timestamp=datetime.now()))
     elif status not in VALID_REDEEM_STATUSES:
         cog.logger.info(f"GiftOps: Code '{giftcode}' returned status '{status}' during periodic validation.")
     elif current_status == 'pending':
@@ -2054,7 +2102,7 @@ def _persist_progress_message_id(cog, process, message_id):
         cog.logger.warning(f"GiftOps: could not persist progress message id: {e}")
 
 
-async def _resume_or_post_progress(cog, channel, layout, process):
+async def _resume_or_post_progress(cog, channel, embed, process):
     """Reuse the persisted progress message on a resumed run; post a new one only
     when none is saved or it can't be fetched (then persist the new id)."""
     if channel is None:
@@ -2063,17 +2111,18 @@ async def _resume_or_post_progress(cog, channel, layout, process):
     if saved_id:
         try:
             msg = await channel.fetch_message(saved_id)
-            try:
-                await ui_v2.change(msg, layout)
-            except Exception:
-                pass
-            return msg
+            if not msg.flags.components_v2:  # can't be edited into an embed
+                try:
+                    await ui_v2.change(msg, embed)
+                except Exception:
+                    pass
+                return msg
         except Exception:
             pass  # deleted/unreachable — fall through to a fresh post
     try:
-        msg = await ui_v2.send(channel, layout)
+        msg = await ui_v2.send(channel, embed)
     except Exception as e:
-        cog.logger.exception(f"GiftOps: Error sending initial status message: {e}")
+        cog.logger.exception(f"GiftOps: Error sending initial status embed: {e}")
         return None
     _persist_progress_message_id(cog, process, msg.id)
     return msg
@@ -2121,31 +2170,48 @@ class _AllianceRun:
         self.message = None
         self.last_update = time.time()
 
-    def _headline(self):
-        processed = len(self.redeemed) + len(self.already) + len(self.failed)
-        return f"`{self.giftcode}` · **{self.alliance_name}** · {processed} of {count_text(self.total, 'member')}"
-
     def progress(self, title, *, color=None, include_errors=False):
-        parts = [
-            self._headline(),
-            f"{theme.verifiedIcon} **Redeemed:** `{len(self.redeemed)}`\n"
-            f"{theme.giftIcon} **Already redeemed:** `{len(self.already)}`\n"
-            + (f"{theme.refreshIcon} **Retrying:** `{len(self.retry_queue)}`\n" if self.retry_queue else "")
-            + f"{theme.deniedIcon} **Failed:** `{len(self.failed)}`"]
+        text = (
+            f"**Status for Alliance:** `{self.alliance_name}`\n"
+            f"{theme.upperDivider}\n"
+            f"{theme.membersIcon} **Total Members:** `{self.total}`\n"
+            f"{theme.verifiedIcon} **Success:** `{len(self.redeemed)}`\n"
+            f"{theme.infoIcon} **Already Redeemed:** `{len(self.already)}`\n"
+            f"{theme.refreshIcon} **Retrying:** `{len(self.retry_queue)}`\n"
+            f"{theme.deniedIcon} **Failed:** `{len(self.failed)}`\n"
+            f"{theme.hourglassIcon} **Processed:** `{self._processed()}/{self.total}`\n"
+            f"{theme.lowerDivider}\n"
+        )
         if include_errors and self.failed_by_status:
-            room = POST_TEXT_MAX - sum(map(len, parts)) - len(title)
-            parts += [ui_v2.separator(), "**Why it failed**\n" + error_breakdown(self.failed_by_status, room)]
-        return ui_v2.post(title, *parts, color=color)
+            text += "\n**Error Breakdown:**\n"
+            text += error_breakdown(self.failed_by_status, EMBED_TEXT_MAX - len(text))
+        return discord.Embed(title=f"{title}: {self.giftcode}", description=text, color=color or theme.emColor1)
 
-    def halted(self, title, reason, action):
-        return ui_v2.post(title, self._headline(), f"**Reason:** {reason}\n{action}", color=theme.emColor2)
+    def _processed(self):
+        return len(self.redeemed) + len(self.already) + len(self.failed)
 
-    async def update(self, layout):
+    def halted(self, title, headline, icon, reason, action):
+        return discord.Embed(
+            title=f"{title}: {self.giftcode}",
+            description=(
+                f"**{headline}**\n"
+                f"{theme.upperDivider}\n"
+                f"{theme.giftIcon} **Gift Code:** `{self.giftcode}`\n"
+                f"{theme.allianceIcon} **Alliance:** `{self.alliance_name}`\n"
+                f"{icon} **Reason:** {reason}\n"
+                f"{theme.editListIcon} **Action:** {action}\n"
+                f"{theme.chartIcon} **Processed before halt:** {self._processed()}/{self.total}\n"
+                f"{theme.timeIcon} **Time:** <t:{int(time.time())}:R>\n"
+                f"{theme.lowerDivider}\n"
+            ),
+            color=discord.Color.red())
+
+    async def update(self, embed):
         """Edits the progress post, when there is one."""
         if not self.message:
             return
         try:
-            await ui_v2.change(self.message, layout)
+            await ui_v2.change(self.message, embed)
             self.last_update = time.time()
         except Exception as e:
             self.cog.logger.warning(f"GiftOps: Failed to edit progress message for alliance {self.alliance_id}: {e}")
@@ -2220,11 +2286,19 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
         invalid_reason = _known_invalid_reason(cog, giftcode)
         if invalid_reason:
             if channel:
-                await ui_v2.send(channel, ui_v2.post(
-                    f"{theme.deniedIcon} Gift Code Invalid",
-                    f"{theme.giftIcon} **Gift code:** `{giftcode}`\n"
-                    f"{theme.allianceIcon} **Alliance:** {alliance_name}\n"
-                    f"{theme.deniedIcon} **Reason:** {invalid_reason}", color=theme.emColor2))
+                await ui_v2.send(channel, discord.Embed(
+                    title=f"{theme.deniedIcon} Gift Code Invalid",
+                    description=(
+                        f"**Gift Code Details**\n"
+                        f"{theme.upperDivider}\n"
+                        f"{theme.giftIcon} **Gift Code:** `{giftcode}`\n"
+                        f"{theme.allianceIcon} **Alliance:** `{alliance_name}`\n"
+                        f"{theme.deniedIcon} **Status:** {invalid_reason}\n"
+                        f"{theme.editListIcon} **Action:** Code status is 'invalid' in database\n"
+                        f"{theme.timeIcon} **Time:** <t:{int(time.time())}:R>\n"
+                        f"{theme.lowerDivider}\n"
+                    ),
+                    color=theme.emColor2))
             return False
 
         with sqlite3.connect('db/users.sqlite') as users_conn:
@@ -2248,7 +2322,7 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
                 to_process.append((fid, nickname, 0))
         cog.logger.info(f"GiftOps: Pre-processed {len(cached_statuses)} members from cache. {len(to_process)} remaining.")
 
-        running_title = f"{theme.giftIcon} Redeeming Gift Code"
+        running_title = f"{theme.giftIcon} Gift Code Redemption"
         run.message = await _resume_or_post_progress(cog, channel, run.progress(running_title), process)
 
         process_queue_cog = cog.bot.get_cog('ProcessQueue')
@@ -2297,8 +2371,9 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
                 mark_code_invalid(cog, giftcode)
                 unshare_code(cog, giftcode)
                 await run.update(run.halted(
-                    f"{theme.deniedIcon} Gift Code Invalid", f"{INVALID_REASONS[status]} ({status})",
-                    "Redemption stopped and the code was marked invalid."))
+                    f"{theme.deniedIcon} Gift Code Invalid", "Gift Code Redemption Halted", theme.deniedIcon,
+                    f"{INVALID_REASONS[status]} ({status})",
+                    "Code marked as invalid in database. Remaining members for this alliance will not be processed."))
                 run.failed[fid] = (nickname, f"Led to code invalidation ({status})", cycle)
                 break
 
@@ -2306,8 +2381,8 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
                 cog.logger.error(f"GiftOps: Sign error detected (likely wrong encrypt key). Stopping redemption for alliance {alliance_id}.")
                 halted = True
                 await run.update(run.halted(
-                    f"{theme.warnIcon} Redemption Stopped", "Sign error (wrong encryption key)",
-                    "Check the bot's configuration."))
+                    f"{theme.settingsIcon} Sign Error", "Bot Configuration Error", theme.settingsIcon,
+                    "Sign Error (check bot config/encrypt key)", "Redemption stopped. Check bot configuration."))
                 break
 
             if status in RETRY_REASONS and cycle < MAX_RETRY_CYCLES:
@@ -2331,10 +2406,10 @@ async def use_giftcode_for_alliance(cog, alliance_id, giftcode, process=None):
                 await run.update(run.progress(running_title))
 
         if not halted:
-            title = (f"{theme.warnIcon} Redemption Stopped by an Admin" if stopped_by_admin
-                     else f"{theme.verifiedIcon} Redemption Complete")
-            color = (theme.emColor3 if not run.failed else
-                     theme.emColor4 if run.redeemed or run.already else theme.emColor2)
+            title = (f"{theme.warnIcon} Gift Code Process Stopped by an Admin" if stopped_by_admin
+                     else f"{theme.giftIcon} Gift Code Process Complete")
+            color = (discord.Color.green() if not run.failed else
+                     discord.Color.orange() if run.redeemed or run.already else discord.Color.red())
             await run.update(run.progress(title, color=color, include_errors=True))
 
         batch_process_alliance_results(cog, batch_results)

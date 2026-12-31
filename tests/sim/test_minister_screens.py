@@ -9,7 +9,7 @@ from sim_harness import entries, labels, modal_fields, rows, setting_button, tex
 
 pytestmark = pytest.mark.asyncio
 
-SIX_HOURS = "Pick six hours of the day"
+SIX_HOURS = "Pick a six-hour block…"
 
 
 # --- Minister sign-up, first come first served -------------------------------------------------
@@ -66,7 +66,7 @@ async def test_minister_fcfs_sign_up_takes_a_slot(sim):
     assert not done.problems(), done.problems()
     message, ephemeral = done.screen
     assert ephemeral and f"You're registered for Research Day at {time} UTC" in text(message)
-    assert labels(message) == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert labels(message) == ["Change Time", "Cancel My Slot", "Change Tag"]
     assert f"`{time}` [LOL] Phatty" in _plain(sim.current(post))
 
 
@@ -74,7 +74,7 @@ async def test_minister_my_slot_cancels_the_booking(sim):
     post = await _day_post(sim)
     _, time = await _sign_up(sim, post)
     my_slot = await sim.click(post, "My Slot", user="member")
-    assert not my_slot.problems() and labels(my_slot.screen[0]) == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert not my_slot.problems() and labels(my_slot.screen[0]) == ["Change Time", "Cancel My Slot", "Change Tag"]
     cancelled = await sim.click(my_slot.screen[0], "Cancel My Slot", user="member")
     assert not cancelled.problems() and "is canceled" in text(cancelled.screen[0])
     assert not labels(cancelled.screen[0])
@@ -100,7 +100,7 @@ async def test_minister_apply_window_then_form_confirms(sim):
     message, ephemeral = done.screen
     assert ephemeral and "20:00 to 03:00 UTC" in text(message)
     assert "**Research speedups:** 1,500" in text(message)
-    assert labels(message) == ["Edit Application", "Change Tag", "Withdraw"]
+    assert labels(message) == ["Edit Application", "Withdraw", "Change Tag"]
     assert "1 applied" in text(sim.current(post))
 
 
@@ -151,7 +151,7 @@ async def test_minister_day_page_books_moves_and_removes(sim):
     for button, start, expected in (("Book", "12:00", "14:00"), ("Move to", "18:00", "20:30")):
         page = (await sim.select(day, "Pick a member", "Frosty")).screen[0]
         page = (await sim.select(page, SIX_HOURS, _option(page, SIX_HOURS, start))).screen[0]
-        page = (await sim.select(page, "Pick a free time", _option(page, "Pick a free time", expected))).screen[0]
+        page = (await sim.select(page, "Pick a free time…", _option(page, "Pick a free time…", expected))).screen[0]
         booked = await sim.click(page, f"{button} {expected}")
         assert not booked.problems() and _bookings() == [(10001, expected)], booked.problems()
         day = booked.screen[0]

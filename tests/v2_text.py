@@ -6,12 +6,25 @@ import discord
 from discord.ui.select import BaseSelect
 
 
+def embed_text(embed: discord.Embed) -> str:
+    """Everything an embed says."""
+    parts = [embed.title, embed.description, *(part for field in embed.fields for part in (field.name, field.value)),
+             embed.footer.text, embed.author.name]
+    return "\n".join(part for part in parts if part)
+
+
 def v2_text(layout) -> str:
+    if layout is None:
+        return ""
+    if isinstance(layout, discord.Embed):
+        return embed_text(layout)
     return "\n".join(item.content for item in layout.walk_children() if isinstance(item, discord.ui.TextDisplay))
 
 
 def v2_labels(layout) -> list[str]:
     """The labels of all buttons, in order."""
+    if layout is None:
+        return []
     return [item.label for item in layout.walk_children() if isinstance(item, discord.ui.Button)]
 
 
@@ -41,7 +54,7 @@ class Click:
         self.message = SimpleNamespace(flags=SimpleNamespace(ephemeral=private))
         self.data = {"values": list(values)}
         self.response = self.followup = self
-        self.view = self.modal = None
+        self.view = self.embed = self.modal = None
         self.told, self.calls = [], []
 
     def is_done(self) -> bool:
@@ -50,15 +63,15 @@ class Click:
     async def defer(self, **_):
         self.calls.append("defer")
 
-    async def edit_message(self, view=None, **_):
+    async def edit_message(self, view=None, embed=None, embeds=(), **_):
         self.calls.append("edit")
-        self.view = view
+        self.view, self.embed = view, embed or next(iter(embeds), None)
 
     edit_original_response = edit_message
 
-    async def send_message(self, content=None, view=None, **_):
+    async def send_message(self, content=None, view=None, embed=None, **_):
         self.calls.append("send")
-        self.view = view or self.view
+        self.view, self.embed = view or self.view, embed or self.embed
         if content:
             self.told.append(content)
 
@@ -70,7 +83,7 @@ class Click:
 
     @property
     def text(self) -> str:
-        return v2_text(self.view)
+        return "\n".join(text for text in map(v2_text, (self.embed, self.view)) if text)
 
     @property
     def labels(self) -> list[str]:

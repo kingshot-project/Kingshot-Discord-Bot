@@ -3,6 +3,7 @@ Gift code distribution API client. Syncs codes with the shared gift-code-api ser
 """
 import json
 import aiohttp
+import discord
 import asyncio
 import sqlite3
 import re
@@ -12,8 +13,7 @@ from datetime import datetime
 import ssl
 import logging
 from . import gift_redemption
-from . import ui_v2
-from .pimp_my_bot import count_text, theme
+from .pimp_my_bot import theme
 from .browser_headers import get_headers
 
 # The API refuses a delete when its own check says the code is still valid
@@ -204,11 +204,11 @@ class GiftCodeAPI:
                     self.cursor.execute(
                         "INSERT OR IGNORE INTO gift_codes (giftcode, date, validation_status) VALUES (?, ?, ?)",
                         (code, date.strftime("%Y-%m-%d"), "pending"))
-                    new_codes.append((code, False))
+                    new_codes.append((code, date, False))
                 elif db_codes[code][1] == 'invalid' and not self.delete_recently_refused(code):
                     # API still distributing a code we hold invalid. Don't trust it -
                     # re-validate ourselves; only our own check can confirm a reactivation.
-                    new_codes.append((code, True))
+                    new_codes.append((code, date, True))
             await gift_redemption.execute_with_retry(self.conn.commit)
         except Exception as e:
             self.logger.exception(f"Error storing new codes: {e}")
@@ -216,13 +216,13 @@ class GiftCodeAPI:
 
         if new_codes:
             self.logger.info(f"Added {len(new_codes)} new codes from API - validating...")
-        for code, was_invalid in new_codes:
+        for code, date, was_invalid in new_codes:
             try:
-                await self._validate_new_code(code, was_invalid)
+                await self._validate_new_code(code, date.strftime("%Y-%m-%d"), was_invalid)
             except Exception as e:
                 self.logger.exception(f"Error processing new code {code}: {e}")
 
-    async def _validate_new_code(self, code, was_invalid):
+    async def _validate_new_code(self, code, date, was_invalid):
         alliance_ids = []
         gift_operations = self.bot.get_cog('GiftOperations')
         if gift_operations is None:
@@ -249,7 +249,7 @@ class GiftCodeAPI:
         # A code we already held invalid that didn't re-validate as valid isn't
         # news (avoids re-notifying every sync when the API keeps distributing it).
         if is_valid or not was_invalid:
-            await self._announce(code, is_valid, status, len(alliance_ids))
+            await self._announce(code, date, is_valid, status, len(alliance_ids))
 
         if alliance_ids:
             self.logger.info(f"Queueing auto-distribution for code {code} to {len(alliance_ids)} alliances")
@@ -260,26 +260,41 @@ class GiftCodeAPI:
             except Exception as e:
                 self.logger.exception(f"Error queueing auto-distribution for code {code} to alliance {alliance_id}: {e}")
 
-    async def _announce(self, code, is_valid, status, auto_count):
+    async def _announce(self, code, date, is_valid, status, auto_count):
         """Tells the global admins and every gift code channel about a new code."""
-        parts = [f"{theme.giftIcon} **Gift code:** `{code}`\n**Status:** {status}"]
-        if is_valid is None:
-            parts.append(gift_redemption.PENDING_REVALIDATION_NOTICE)
-        elif is_valid:
-            parts.append(f"{theme.refreshIcon} **Automatic redemption:** "
-                         + (f"Queued for {count_text(auto_count, 'alliance')}" if auto_count else "Off"))
-        announcement = ui_v2.post(
-            f"{theme.giftIcon} New Gift Code", *parts, ui_v2.note("Found by the gift code distribution API"),
-            color=theme.emColor3 if is_valid else theme.emColor2 if is_valid is False else theme.emColor4)
-        await gift_redemption._dm_global_admins(self, announcement)
+        color = (discord.Color.green() if is_valid else
+                 discord.Color.red() if is_valid is False else discord.Color.orange())
+        lines = [
+            "**Gift Code Details**", theme.upperDivider,
+            f"{theme.giftIcon} **Code:** `{code}`",
+            f"{theme.calendarIcon} **Date:** `{date}`",
+            f"{theme.listIcon} **Validation Status:** `{status}`",
+            f"{theme.linkIcon} **Source:** `Retrieved from Bot API`",
+            f"{theme.alarmClockIcon} **Time:** <t:{int(datetime.now().timestamp())}:R>",
+        ]
+        if is_valid:
+            lines.append(f"{theme.refreshIcon} **Auto-redemption:** Queued for `{auto_count}` Alliances" if auto_count
+                         else f"{theme.refreshIcon} **Auto-redemption** is not enabled")
+            auto = (f"**Auto-redemption:** Queued for {auto_count} Alliances" if auto_count
+                    else "**Auto-redemption** is not enabled")
+        elif is_valid is None:
+            lines.append(gift_redemption.PENDING_REVALIDATION_NOTICE)
+            auto = "**Auto-redemption:** Runs automatically as soon as the code validates"
+        else:
+            auto = "**Auto-redemption:** Not redeemed (code is invalid)"
+        await gift_redemption._dm_global_admins(self, discord.Embed(
+            title="🎁 New Gift Code Found!", description="\n".join([*lines, theme.lowerDivider]), color=color))
 
+        announcement = discord.Embed(title="🎁 New Gift Code Retrieved", color=color,
+                                     description=f"**Code:** `{code}`\n**Status:** {status}\n{auto}")
+        announcement.set_footer(text="Retrieved via Gift Code Distribution API")
         self.cursor.execute("SELECT DISTINCT channel_id FROM giftcode_channel")
         for (channel_id,) in self.cursor.fetchall():
             channel = self.bot.get_channel(channel_id)
             if channel is None:
                 continue
             try:
-                await ui_v2.send(channel, announcement)
+                await channel.send(embed=announcement)
             except Exception as e:
                 self.logger.warning(f"Failed to send API code notification to channel {channel_id}: {e}")
 

@@ -23,7 +23,6 @@ from . import alliance_api_sync
 from . import gift_redemption
 from . import gift_state_resolver
 from . import onnx_lifecycle
-from . import ui_v2
 from . import alliance_member_states
 from . import process_queue
 from . import gift_channels
@@ -354,14 +353,19 @@ class GiftOperations(commands.Cog):
             if not missing and not unbound:
                 return
             bindable = sum(1 for r in unbound if r["proposed_kid"] is not None)
-            await gift_redemption._dm_global_admins(self, ui_v2.post(
-                f"{theme.warnIcon} Member Kingdoms Need Attention",
-                "Gift codes can only be redeemed for members whose kingdom is known.",
-                f"{theme.membersIcon} **Members missing a kingdom:** `{len(missing)}`\n"
-                f"{theme.allianceIcon} **Alliances without a kingdom:** `{len(unbound)}` ({bindable} can be set automatically)",
-                ui_v2.separator(),
-                "Open **Alliances** and then **Member Kingdoms**. Set alliances under **Alliance Kingdoms**, "
-                "then fix members under **Members to Fix**.", color=theme.emColor4))
+            await gift_redemption._dm_global_admins(self, discord.Embed(
+                title=f"{theme.warnIcon} Member Kingdoms Need Attention",
+                description=(
+                    "Gift code redemption now requires each member's kingdom.\n\n"
+                    f"{theme.upperDivider}\n"
+                    f"{theme.membersIcon} **Members missing a kingdom:** `{len(missing)}`\n"
+                    f"{theme.allianceIcon} **Unbound alliances:** `{len(unbound)}` ({bindable} auto-bindable)\n"
+                    f"{theme.lowerDivider}\n\n"
+                    "Open **Alliances -> Member Kingdoms**: give alliances their kingdom "
+                    "under **Alliance Kingdoms**, then fix members under **Members to Fix**. "
+                    "Members that already have a correct kingdom redeem fine."
+                ),
+                color=theme.emColor2))
         except Exception as e:
             self.logger.exception(f"Error sending kingdom-migration nudge: {e}")
 

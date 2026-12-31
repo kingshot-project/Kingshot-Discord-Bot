@@ -58,7 +58,7 @@ def day_slots(conn: sqlite3.Connection, guild_id: int) -> list[str]:
 
 LEADER_SOURCE = "leader"
 LOG_CHANNEL = "minister log channel"
-PART_LIMIT = 3700  # a message holds 4000 characters
+PART_LIMIT = 4000  # an embed holds 4096 characters
 TAG_REFUSED = "Please enter the alliance tag as shown in the game: exactly 3 letters or digits."
 
 
@@ -116,7 +116,7 @@ def picked_day(interaction: discord.Interaction) -> str | None:
 
 
 async def send_text(interaction: discord.Interaction, text: str):
-    await send_page(interaction, ui_v2.page(ui_v2.text(text)))
+    await ui_v2.send(interaction.followup, discord.Embed(description=text, color=theme.emColor1))
 
 
 async def send_page(interaction: discord.Interaction, layout: ui_v2.MenuLayout):
@@ -316,7 +316,7 @@ class MinisterSchedule(commands.Cog):
         if post is not None:
             for index, chunk in enumerate(self.split_message_content(header, time_list)):
                 title = f"Cleared {appointment_type}" + (" (continued)" if index else "")
-                await post.send_log(guild_id, title, chunk, color="emColor4")
+                await post.send_log(guild_id, title, chunk, color=discord.Color.orange())
         free_day(self.svs_conn, guild_id, appointment_type)
         return len(booked)
 
@@ -434,12 +434,12 @@ class MinisterSchedule(commands.Cog):
 
         async def clear(inter: discord.Interaction):
             await inter.response.defer()
-            cleared = await self.clear_day(inter.guild.id, appointment_type, inter.user)
+            await self.clear_day(inter.guild.id, appointment_type, inter.user)
             await ui_v2.page(ui_v2.text(
-                f"{theme.verifiedIcon} Removed {count_text(cleared, 'booking')} from {appointment_type}.")).display(inter)
+                f"{theme.verifiedIcon} Deleted all {appointment_type} appointments.")).display(inter)
 
         async def keep(inter: discord.Interaction):
-            await ui_v2.page(ui_v2.text(f"Nothing was removed from {appointment_type}.")).display(inter)
+            await ui_v2.page(ui_v2.text(f"Cancelled the action. Nothing was removed from {appointment_type}.")).display(inter)
         await send_page(interaction, clear_page(self.svs_conn, interaction, appointment_type, clear, keep))
 
     async def clear_day(self, guild_id: int, appointment_type: str, user) -> int:
@@ -448,8 +448,8 @@ class MinisterSchedule(commands.Cog):
         await self.log_change(guild_id, "clear_all", user, appointment_type=appointment_type)
         post = self.post()
         if post is not None:
-            await post.send_log(guild_id, f"{appointment_type} cleared", f"{count_text(cleared, 'booking')} removed.",
-                                user, "Cleared by", "emColor2")
+            await post.send_log(guild_id, f"Appointments Cleared - {appointment_type}",
+                                f"{cleared} appointments were cleared", user, "Cleared by", "emColor2")
             await post.refresh_days(guild_id, [appointment_type])
         return cleared
 
@@ -472,12 +472,13 @@ class MinisterSchedule(commands.Cog):
                 time_list = self.generate_time_list(guild_id, booked_times)
                 for index, chunk in enumerate(self.split_message_content("", time_list)):
                     title = f"Schedule for {appointment_type}" + (" (continued)" if index else "")
-                    await send_page(interaction, ui_v2.post(title, chunk.removeprefix("\n")))
+                    await ui_v2.send(interaction.followup, discord.Embed(
+                        title=title, description=chunk.removeprefix("\n"), color=theme.emColor1))
 
             elif all_or_available == "available only":
                 available_slots = [f"`{slot}` - " for slot in day_slots(self.svs_conn, guild_id) if slot not in booked_times]
                 if available_slots:
-                    await send_page(interaction, ui_v2.post(f"Free slots on {appointment_type}", "\n".join(available_slots)))
+                    await send_text(interaction, f"{appointment_type} available slots:\n" + "\n".join(available_slots))
                 else:
                     await send_text(interaction, f"All appointment slots are filled for {appointment_type}")
 

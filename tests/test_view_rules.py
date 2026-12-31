@@ -21,7 +21,8 @@ DISCORD_DEFAULT_TIMEOUT = 180
 TIMEOUT_EXCEPTIONS = {
     "MainMenuView": "top-level settings hub never expires (CLAUDE.md)",
     "UploadWaitView": "stays open for the backup upload window",
-    "BoardPost": "lives on the public schedule board message",
+    "Buttons": "buttons under the bot's own posts, which stay",
+    "BoardPager": "lives on the public schedule board message",
     "MenuLayout": "base of every v2 menu, each menu passes its own timeout",
     "GlobalAdminLayout": "base of v2 menus for Global Admins, each menu passes its own timeout",
     "BearSessionView": "lives on the public bear session message",

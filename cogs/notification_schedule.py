@@ -1,6 +1,7 @@
 """
 Notification scheduler. Runs background tasks that send event notifications on time.
 """
+import contextlib
 import discord
 from discord.ext import commands
 import sqlite3
@@ -14,7 +15,7 @@ import traceback
 import logging
 import asyncio
 from . import ui_v2
-from .notification_boards import DEFAULT_SETTINGS, MAX_EVENTS, BoardPost, BoardsView
+from .notification_boards import DEFAULT_SETTINGS, MAX_EVENTS, BoardPager, BoardsView
 from .db_helpers import add_missing_columns
 from .notification_event_types import get_event_icon, get_instance_display_name, get_timezone
 from .notification_fields import check_admin, fill_marks, weekdays_of, zone_label
@@ -276,8 +277,8 @@ class NotificationSchedule(commands.Cog):
             if self.cursor.fetchone():
                 return (None, "A board with this configuration already exists in this channel. Delete the existing board first or choose a different channel.")
 
-            post = await self._board_page(None, guild_id, board_type, target_channel_id, settings)
-            message = await ui_v2.send(channel, post)
+            embed, _ = self._board_embed(guild_id, board_type, target_channel_id, settings)
+            message = await ui_v2.send(channel, embed)
 
             if settings["auto_pin"]:
                 try:
@@ -299,7 +300,7 @@ class NotificationSchedule(commands.Cog):
             board_id = self.cursor.lastrowid
 
             # The page buttons need the id of the board
-            await ui_v2.change(message, await self.board_page(board_id))
+            await ui_v2.change(message, *await self.board_post(board_id))
 
             self.logger.info(f"[SCHEDULE] Board created - ID: {board_id}, Type: {board_type}, Guild: {guild_id}, "
                            f"Channel: {channel_id}, Creator: {creator_id}, Target: {target_channel_id}")
@@ -366,7 +367,8 @@ class NotificationSchedule(commands.Cog):
             if self.cursor.fetchone():
                 return (False, "That channel already has the same board.")
 
-            new_message = await ui_v2.send(new_channel, await self.board_page(board_id))
+            embed, pager = await self.board_post(board_id)
+            new_message = await ui_v2.send(new_channel, embed, view=pager)
 
             if board["auto_pin"]:
                 try:
@@ -417,13 +419,18 @@ class NotificationSchedule(commands.Cog):
         board = dict(zip((column[0] for column in self.cursor.description), row))
         return DEFAULT_SETTINGS | {name: value for name, value in board.items() if value is not None}
 
-    async def board_page(self, board_id: int, page: int = 0) -> BoardPost:
-        """One page of a saved board, ready to post"""
+    async def board_post(self, board_id: int, page: int = 0) -> tuple[discord.Embed, BoardPager]:
+        """One page of a saved board and its page buttons"""
         board = self.get_board(board_id)
         if not board:
-            return BoardPost(self, board_id, "This board was removed.")
-        return await self._board_page(board_id, board["guild_id"], board["board_type"], board.get("target_channel_id"),
-                                      board, page)
+            return self._error_embed("Board not found!"), BoardPager(self, board_id, 0, 1)
+        embed, pages = self._board_embed(board["guild_id"], board["board_type"], board.get("target_channel_id"),
+                                         board, page)
+        return embed, BoardPager(self, board_id, max(0, min(page, pages - 1)), pages)
+
+    @staticmethod
+    def _error_embed(message: str) -> discord.Embed:
+        return discord.Embed(title=f"{theme.deniedIcon} Error", description=message, color=0xFF0000)
 
     def _board_events(self, guild_id: int, board_type: str, target_channel_id: int | None, settings: dict,
                       now: datetime) -> list[BoardEvent]:
@@ -467,23 +474,26 @@ class NotificationSchedule(commands.Cog):
             lines += [f"└ {self._format_event_line(event, tz, show_channel, local_times)}" for event in on_day]
         return "\n".join(lines)
 
-    async def _board_page(self, board_id: int | None, guild_id: int, board_type: str, target_channel_id: int | None,
-                          settings: dict, page: int = 0) -> BoardPost:
+    def _board_embed(self, guild_id: int, board_type: str, target_channel_id: int | None, settings: dict,
+                     page: int = 0) -> tuple[discord.Embed, int]:
+        """One page of a board, and how many there are"""
         try:
-            only = f"Events of <#{target_channel_id}>. " if board_type == 'channel' else ""
+            only = f"from <#{target_channel_id}> " if board_type == 'channel' else ""
             local_times = settings["use_user_timezone"]
-            zone = "your own timezone" if local_times else zone_label(settings["timezone"])
-            intro = f"{only}Times are in {zone}.\n\n"
+            zone = zone_label(settings["timezone"])
+            intro = (f"{theme.calendarIcon} **Upcoming Event Schedule**\nShowing all upcoming events {only}in "
+                     f"{'your local timezone' if local_times else zone}.\n\n")
             tz = self._get_timezone_object(settings["timezone"])
             now = datetime.now(pytz.UTC)
-            updated = f"Last updated <t:{int(now.timestamp())}:f>" if local_times else \
-                f"Last updated {now.astimezone(tz).strftime('%b %d, %H:%M')} ({zone})"
+            updated = (f"Last updated: {now.astimezone(tz).strftime('%b %d, %I:%M %p')} "
+                       f"({'Local Time' if local_times else zone})")
 
             events = self._board_events(guild_id, board_type, target_channel_id, settings, now)
             if not events:
                 hours = settings.get('filter_time_range')
-                nothing = f"No events in the next {hours} hours." if hours else "No upcoming events."
-                return BoardPost(self, board_id, intro + nothing, updated, 0x808080)
+                nothing = f"No events in the next {hours} hours." if hours else "No upcoming events scheduled."
+                return discord.Embed(description=f"{intro}{nothing}\n\n{theme.lowerDivider}",
+                                     color=0x808080).set_footer(text=updated), 1
 
             max_events = min(settings["max_events"], MAX_EVENTS)
             pages = -(-len(events) // max_events)
@@ -492,17 +502,19 @@ class NotificationSchedule(commands.Cog):
 
             def section(event: BoardEvent) -> tuple[str, int]:
                 return _section((event.time - now).total_seconds() / 3600)
-            content = intro + "\n\n".join(
+            content = "\n\n".join(
                 f"{heading}\n{self._event_lines(list(in_section), tz, board_type == 'server', local_times, now)}"
                 for (heading, _), in_section in groupby(shown, key=section))
-            return BoardPost(self, board_id, content.strip(), updated, section(shown[0])[1], page, pages)
+            content = ui_v2.listing(content.split("\n"), "lines. Show fewer events per page to see them all", 3600).content
+            return discord.Embed(
+                description=f"{intro}{content}\n\n{theme.lowerDivider}", color=section(shown[0])[1],
+            ).set_footer(text=updated + (f" | Page {page + 1} of {pages}" if pages > 1 else "")), pages
 
         except Exception as e:
-            self.logger.error(f"[ERROR] Failed to build schedule board {board_id}: {e}")
-            print(f"[ERROR] Failed to build schedule board {board_id}: {e}")
+            self.logger.error(f"[ERROR] Failed to build schedule board: {e}")
+            print(f"[ERROR] Failed to build schedule board: {e}")
             traceback.print_exc()
-            return BoardPost(self, board_id, f"{theme.deniedIcon} The events couldn't be read. "
-                                             "The error was written to the bot log.")
+            return self._error_embed("The events couldn't be read. The error was written to the bot log."), 1
 
     def _event_name(self, event: BoardEvent, emoji: str, time: datetime) -> str:
         if "EMBED_MESSAGE:" in event.description:
@@ -594,7 +606,11 @@ class NotificationSchedule(commands.Cog):
                     print(f"[ERROR] Failed to fetch message: {e}")
                     return False
 
-                await ui_v2.change(message, await self.board_page(board_id))
+                embed, pager = await self.board_post(board_id)
+                if message.flags.components_v2:
+                    await self._replace_v2_message(message, board_id, embed, pager)
+                else:
+                    await ui_v2.change(message, embed, pager)
 
                 self.cursor.execute("UPDATE notification_schedule_boards SET last_updated = ? WHERE id = ?",
                                     (datetime.now(pytz.UTC).isoformat(), board_id))
@@ -609,6 +625,17 @@ class NotificationSchedule(commands.Cog):
                 print(f"[ERROR] Failed to update board {board_id}: {e}")
                 self.conn.rollback()
                 return False
+
+    async def _replace_v2_message(self, old_message, board_id: int, embed: discord.Embed, pager: BoardPager):
+        """Discord can't turn a Components v2 message into an embed, so the board is posted again."""
+        message = await ui_v2.send(old_message.channel, embed, view=pager)
+        self.cursor.execute("UPDATE notification_schedule_boards SET message_id = ? WHERE id = ?",
+                            (message.id, board_id))
+        self.conn.commit()
+        with contextlib.suppress(discord.HTTPException):
+            await old_message.delete()
+            if old_message.pinned:
+                await message.pin()
 
     async def change_board(self, board_id: int, **settings) -> bool:
         """Saves settings of a board and shows them on its message. False when the same board exists already"""

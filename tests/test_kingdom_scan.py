@@ -961,8 +961,8 @@ def test_scan_counts_members_as_kept_when_the_removal_fails(monkeypatch, dbs, ap
 
 
 class _FinishedMessage:
-    async def edit(self, *, view, **_):
-        self.text = v2_text(view)
+    async def edit(self, *, embed, **_):
+        self.text = v2_text(embed)
 
 
 def _scan_summaries(monkeypatch, details):

@@ -7,128 +7,154 @@ from discord import app_commands
 import sqlite3
 import logging
 from contextlib import closing
+from datetime import datetime
 from . import ui_v2
 from .permission_handler import PermissionManager
-from .pimp_my_bot import count_text, theme, menu_timeout
+from .pimp_my_bot import theme, menu_timeout
 
 logger = logging.getLogger('bot')
 
 REPO = "https://github.com/kingshot-project/Kingshot-Discord-Bot"
 DISCORD = "https://discord.gg/apYByj6K2m"
-ALLIANCES_PER_MESSAGE = 15
+ALLIANCES_PER_MESSAGE = 5
 
 
-class OrphanView(ui_v2.MenuLayout):
-    """Sent to the Global Admins when members are linked to alliances that no longer exist."""
+def _user_count(orphans: dict) -> int:
+    return sum(map(len, orphans.values()))
+
+
+class OrphanView(ui_v2.Buttons):
+    """The message to the Global Admins when members are linked to alliances that no longer exist."""
 
     def __init__(self, cog, orphans: dict):
         super().__init__(timeout=menu_timeout())
         self.cog = cog
         self.orphans = orphans  # {alliance id: [(fid, name), ...]}, shared by every admin's message
-        self.group = "all"
-        self.page = self.alliance_page = 0
-        self._build()
+        self.group = None
 
-    def _still_listed(self, members: list[tuple]) -> list:
-        """The IDs of these members, without the ones another admin handled in the meantime."""
-        listed = {fid for names in self.orphans.values() for fid, _ in names}
-        return [fid for fid, _ in members if fid in listed]
-
-    def _build(self, notice: str = ""):
-        if self.group not in self.orphans:
-            self.group = "all"
-        members = self.members = self.orphans.get(self.group) or [
-            member for names in self.orphans.values() for member in names]
-        total = sum(map(len, self.orphans.values()))
-        groups = [discord.SelectOption(label=f"All {count_text(total, 'member')}", value="all")]
-        groups += [discord.SelectOption(label=f"Alliance ID {aid}"[:100], value=str(aid),
-                                        description=count_text(len(names), "member"))
-                   for aid, names in self.orphans.items()]
-        for option in groups:
-            option.default = option.value == self.group
-        alliances = [discord.SelectOption(label=name[:100], value=str(aid))
-                     for aid, name in PermissionManager.list_alliances()]
-        self.show(
-            ui_v2.header(theme.warnIcon, "Members Without an Alliance"),
-            ui_v2.text(f"{notice}\n" * bool(notice) + f"{count_text(total, 'member')} belonged to alliances that no "
-                       f"longer exist. They can't join another alliance until you move or delete them."),
-            ui_v2.separator(),
-            *ui_v2.paged_select("Pick who to handle", groups, self._on_group, self.page, self._on_page),
-            ui_v2.listing([f"{discord.utils.escape_markdown(str(name))} · `{fid}`" for fid, name in members],
-                          "members", 800),
-            ui_v2.separator(),
-            *ui_v2.paged_select(f"Move {count_text(len(members), 'member')} to", alliances, self._on_move,
-                                self.alliance_page, self._on_alliance_page, name="Alliances", empty="No alliances yet"),
-            ui_v2.row(ui_v2.button("Leave as Is", self._dismiss),
-                      ui_v2.button(f"Delete {count_text(len(members), 'Member')}", self._ask_delete,
-                                   emoji=theme.trashIcon, style=discord.ButtonStyle.danger)),
+    def overview(self) -> discord.Embed:
+        self.set_rows(ui_v2.row(
+            ui_v2.button("View Details", self._details, style=discord.ButtonStyle.primary),
+            ui_v2.button("Delete All", self._delete_all, style=discord.ButtonStyle.danger),
+            ui_v2.button("Reassign All", self._pick_alliance, style=discord.ButtonStyle.success),
+            ui_v2.button("Dismiss", self._dismiss)))
+        alliances = "\n".join(f"• ID `{aid}`: {len(users)} users" for aid, users in self.orphans.items())
+        return discord.Embed(
+            title=f"{theme.warnIcon} Orphaned Users Detected",
+            description=(
+                f"Found **{_user_count(self.orphans)}** users linked to alliances that no longer exist.\n\n"
+                "These users cannot be added to new alliances until resolved.\n\n"
+                f"**Orphaned by Alliance ID:**\n{alliances}"
+            ),
             color=theme.emColor2)
 
-    async def refresh(self, interaction: discord.Interaction, notice: str = ""):
-        self._build(notice)
-        await self.display(interaction)
+    def _group_page(self) -> discord.Embed:
+        groups = list(self.orphans)
+        if self.group not in groups:  # another admin handled it
+            self.group = groups[0]
+        self.set_rows(ui_v2.row(
+            ui_v2.button("Delete These", self._delete_group, style=discord.ButtonStyle.danger),
+            ui_v2.button("Back", self._back),
+            ui_v2.button("Next", self._next, style=discord.ButtonStyle.primary)))
+        users = self.orphans[self.group]
+        names = "\n".join(f"• `{fid}` - {name}" for fid, name in users[:15])
+        if len(users) > 15:
+            names += f"\n... and {len(users) - 15} more"
+        return discord.Embed(
+            title=f"{theme.userIcon} Orphaned Users - Alliance ID: {self.group} "
+                  f"({groups.index(self.group) + 1}/{len(groups)})",
+            description=f"**{len(users)} users:**\n{names}",
+            color=theme.emColor1)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         done = self.cog.orphan_resolution
         if done is None:
             return True
-        await ui_v2.notice(f"**{done['by']}** already handled this: {done['action']}",
-                           title=f"{theme.verifiedIcon} Already Done", color=theme.emColor3).display(interaction)
+        await interaction.response.edit_message(embed=discord.Embed(
+            title=f"{theme.verifiedIcon} Already Resolved",
+            description=(
+                f"This issue was already handled by **{done['by']}**.\n\n"
+                f"**Action taken:** {done['action']}\n"
+                f"**Time:** {done['time']}"
+            ),
+            color=theme.emColor3), view=None)
         return False
 
-    async def _on_group(self, interaction: discord.Interaction):
-        self.group = interaction.data["values"][0]
-        await self.refresh(interaction)
-
-    async def _on_page(self, interaction: discord.Interaction, page: int):
-        self.page = page
-        await self.refresh(interaction)
-
-    async def _on_alliance_page(self, interaction: discord.Interaction, page: int):
-        self.alliance_page = page
-        await self.refresh(interaction)
-
-    async def _handle(self, interaction: discord.Interaction, fids: list, sql: str, args: tuple, action: str):
-        """Runs `sql` for these members and takes them off the list."""
+    @staticmethod
+    def _run(users: list[tuple], sql: str, *args):
         with closing(sqlite3.connect('db/users.sqlite', timeout=30.0)) as conn, conn:
-            conn.executemany(sql, [(*args, fid) for fid in fids])
-        for group, names in list(self.orphans.items()):
-            self.orphans[group] = [member for member in names if member[0] not in fids]
-            if not self.orphans[group]:
-                del self.orphans[group]
+            conn.executemany(sql, [(*args, fid) for fid, _ in users])
+
+    def _take_all(self) -> list[tuple]:
+        users = [user for names in self.orphans.values() for user in names]
+        self.orphans.clear()
+        return users
+
+    async def _finish(self, interaction: discord.Interaction, action: str, title: str, text: str, color=None):
+        self.cog.orphan_resolution = {"by": interaction.user.display_name, "action": action,
+                                      "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        await interaction.response.edit_message(embed=discord.Embed(
+            title=f"{theme.verifiedIcon} {title}", description=text, color=color or theme.emColor3), view=None)
+
+    async def _back(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(embed=self.overview(), view=self)
+
+    async def _details(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(embed=self._group_page(), view=self)
+
+    async def _next(self, interaction: discord.Interaction):
+        groups = list(self.orphans)
+        if self.group in groups:
+            self.group = groups[(groups.index(self.group) + 1) % len(groups)]
+        await self._details(interaction)
+
+    async def _delete_group(self, interaction: discord.Interaction):
+        self._run(self.orphans.pop(self.group, []), "DELETE FROM users WHERE fid = ?")
         if self.orphans:
-            await self.refresh(interaction, f"{theme.verifiedIcon} {action}")
+            await self._details(interaction)
         else:
-            await self._finish(interaction, action)
+            await self._finish(interaction, f"Deleted orphaned users from alliance {self.group}", "Cleanup Complete",
+                               "All orphaned users have been removed.")
 
-    async def _finish(self, interaction: discord.Interaction, action: str):
-        self.cog.orphan_resolution = {"by": interaction.user.display_name, "action": action}
-        await ui_v2.notice(action, title=f"{theme.verifiedIcon} Done", color=theme.emColor3).display(interaction)
+    async def _delete_all(self, interaction: discord.Interaction):
+        users = self._take_all()
+        self._run(users, "DELETE FROM users WHERE fid = ?")
+        await self._finish(interaction, f"Deleted {len(users)} orphaned users", "Cleanup Complete",
+                           f"Removed **{len(users)}** orphaned users.\n\nThey can now be re-added to alliances.")
 
-    async def _on_move(self, interaction: discord.Interaction):
+    async def _pick_alliance(self, interaction: discord.Interaction, page: int = 0):
+        alliances = [discord.SelectOption(label=name[:100], value=str(aid), description=f"Alliance ID: {aid}")
+                     for aid, name in PermissionManager.list_alliances()]
+        if not alliances:
+            await interaction.response.edit_message(embed=discord.Embed(
+                title=f"{theme.deniedIcon} No Alliances Available",
+                description="There are no alliances to reassign users to.",
+                color=theme.emColor4), view=None)
+            return
+        self.set_rows(*ui_v2.paged_select("Select target alliance...", alliances, self._reassign, page,
+                                          self._pick_alliance),
+                      ui_v2.row(ui_v2.button("Cancel", self._back)))
+        await interaction.response.edit_message(embed=discord.Embed(
+            title=f"{theme.refreshIcon} Reassign Orphaned Users",
+            description=f"Select target alliance for **{_user_count(self.orphans)}** users:",
+            color=theme.emColor1), view=self)
+
+    async def _reassign(self, interaction: discord.Interaction):
         alliance_id = interaction.data["values"][0]
         name = next((name for aid, name in PermissionManager.list_alliances() if str(aid) == alliance_id), None)
-        if name is None:
-            await self.refresh(interaction, f"{theme.deniedIcon} That alliance is gone.")
+        if name is None:  # deleted in the meantime
+            await self._pick_alliance(interaction)
             return
-        fids = self._still_listed(self.members)
-        await self._handle(interaction, fids, "UPDATE users SET alliance = ? WHERE fid = ?", (alliance_id,),
-                           f"Moved {count_text(len(fids), 'member')} to {name}.")
-
-    async def _ask_delete(self, interaction: discord.Interaction):
-        members = self.members
-
-        async def delete(clicked: discord.Interaction):
-            if await self.interaction_check(clicked):
-                fids = self._still_listed(members)
-                await self._handle(clicked, fids, "DELETE FROM users WHERE fid = ?", (),
-                                   f"Deleted {count_text(len(fids), 'member')}.")
-
-        await ui_v2.ConfirmPage("Delete Members", f"{count_text(len(members), 'member')} will be deleted from the bot.", "Delete", delete,
-                                self.refresh).display(interaction)
+        users = self._take_all()
+        self._run(users, "UPDATE users SET alliance = ? WHERE fid = ?", alliance_id)
+        await self._finish(interaction, f"Reassigned {len(users)} users to {name}", "Reassignment Complete",
+                           f"Moved **{len(users)}** users to **{name}**.\n\n"
+                           "They are now part of the selected alliance.")
 
     async def _dismiss(self, interaction: discord.Interaction):
-        await self._finish(interaction, "The members stay in the database. The bot asks again after its next start.")
+        await self._finish(interaction, "Dismissed without action", "Dismissed",
+                           "Orphaned users will remain in the database.\nThe bot asks again after its next start.",
+                           theme.emColor1)
 
 
 class BotStartup(commands.Cog):
@@ -147,7 +173,7 @@ class BotStartup(commands.Cog):
                     orphaned.setdefault(alliance, []).append((fid, nickname or "Unknown"))
         return orphaned
 
-    def _alliance_lines(self) -> list[str]:
+    def _alliance_info(self) -> list[str]:
         """Each alliance with its size, server, sync log and gift codes."""
         with closing(sqlite3.connect('db/users.sqlite')) as db:
             sizes = dict(db.execute("SELECT alliance, COUNT(*) FROM users GROUP BY alliance"))
@@ -158,18 +184,19 @@ class BotStartup(commands.Cog):
             redeems = dict(db.execute("SELECT alliance_id, status FROM giftcodecontrol"))
             gift_channels = dict(db.execute("SELECT alliance_id, channel_id FROM giftcode_channel"))
 
-        lines = []
+        info = []
         for alliance_id, name, server in alliances:
-            facts = [count_text(sizes.get(str(alliance_id), 0), "member")]
+            facts = [f"{theme.userIcon} Members: {sizes.get(str(alliance_id), 0)}"]
             if server:
                 guild = self.bot.get_guild(server)
-                facts.append(guild.name if guild else f"Server ID {server}")
+                facts.append(f"{theme.globeIcon} " + (f"Server Name: {guild.name}" if guild else f"Server ID: {server}"))
             if sync_logs.get(alliance_id):
-                facts.append(f"Sync log <#{sync_logs[alliance_id]}>")
-            facts.append(f"Auto redeem {'on' if redeems.get(alliance_id) == 1 else 'off'}"
-                         + (f", codes in <#{gift_channels[alliance_id]}>" if gift_channels.get(alliance_id) else ""))
-            lines.append(f"**{name}**\n-# {' · '.join(facts)}")
-        return lines
+                facts.append(f"{theme.retryIcon} Sync Log: <#{sync_logs[alliance_id]}>")
+            facts.append(f"{theme.giftIcon} Gift System: {'Active' if redeems.get(alliance_id) == 1 else 'Inactive'}")
+            if gift_channels.get(alliance_id):
+                facts.append(f"{theme.giftIcon} Gift Channel: <#{gift_channels[alliance_id]}>")
+            info.append("\n".join([f"**{name}**", *(f"> {fact}" for fact in facts), theme.lowerDivider]))
+        return info
 
     @staticmethod
     def _global_admin_ids() -> list[int]:
@@ -191,7 +218,8 @@ class BotStartup(commands.Cog):
         for admin_id in admins:
             try:
                 user = await self.bot.fetch_user(admin_id)
-                await ui_v2.send(user, OrphanView(self, orphaned))
+                view = OrphanView(self, orphaned)
+                await ui_v2.send(user, view.overview(), view=view)
                 logger.info(f"Notified admin {user.name} about {total_count} orphaned users")
             except Exception as e:
                 logger.error(f"Failed to notify admin {admin_id} about orphaned users: {e}")
@@ -219,21 +247,50 @@ class BotStartup(commands.Cog):
             logger.error(f"An error occurred during startup: {e}")
 
     async def _send_startup_report(self, admin_user: discord.User):
-        await ui_v2.send(admin_user, ui_v2.post(
-            f"{theme.robotIcon} Bot Started",
-            f"{theme.verifiedIcon} The bot is online and ready to use.",
-            f"{theme.documentIcon} **Documentation:** [Wiki]({REPO}/wiki)\n"
-            f"{theme.linkIcon} **Code:** [GitHub]({REPO}) · [Report a bug]({REPO}/issues)\n"
-            f"{theme.chatIcon} **Community:** [Discord]({DISCORD})\n"
-            f"☕ **Like the bot?** [Buy me a coffee](https://buymeacoffee.com/justncodes)",
-            ui_v2.note("Thanks for using the bot! Maintained with ❤️ by the Kingshot Project team."),
-            color=theme.emColor3))
+        """Embeds on purpose, so these messages look the same as in v2 of the bot."""
+        try:
+            import onnxruntime  # noqa: F401
+            ocr = f"{theme.verifiedIcon} OCR runtime ready"
+        except ImportError:
+            ocr = f"{theme.deniedIcon} onnxruntime not installed"
+        except Exception as e:
+            ocr = f"{theme.deniedIcon} OCR check failed: {str(e)[:30]}"
 
-        lines = self._alliance_lines() or ["No alliances yet."]
-        pages = [lines[i:i + ALLIANCES_PER_MESSAGE] for i in range(0, len(lines), ALLIANCES_PER_MESSAGE)]
+        status = discord.Embed(
+            title=f"{theme.robotIcon} Bot Successfully Activated",
+            description=(
+                f"{theme.upperDivider}\n"
+                f"**System Status**\n"
+                f"{theme.verifiedIcon} Bot is now online and operational\n"
+                f"{theme.verifiedIcon} Database connections established\n"
+                f"{theme.verifiedIcon} Command systems initialized\n"
+                f"{ocr}\n"
+                f"{theme.middleDivider}\n"
+            ),
+            color=discord.Color.green())
+        status.add_field(
+            name=f"{theme.pinIcon} Community & Support",
+            value=(
+                f"**Documentation:** [Wiki]({REPO}/wiki)\n"
+                f"**GitHub Repository:** [Kingshot Project]({REPO})\n"
+                f"**Discord Community:** [Join our Discord]({DISCORD})\n"
+                f"**Bug Reports:** [GitHub Issues]({REPO}/issues)\n\n"
+                f"☕ **Like the bot?** [Buy me a coffee](https://buymeacoffee.com/justncodes)\n"
+                f"{theme.lowerDivider}"
+            ),
+            inline=False)
+        status.set_footer(text="Thanks for using the bot! Maintained with ❤️ by the Kingshot Project team.")
+        await admin_user.send(embed=status)
+
+        title = f"{theme.chartIcon} Alliance Information"
+        info = self._alliance_info()
+        if not info:
+            await admin_user.send(embed=discord.Embed(
+                title=title, description="No alliances currently registered.", color=theme.emColor1))
+        pages = [info[i:i + ALLIANCES_PER_MESSAGE] for i in range(0, len(info), ALLIANCES_PER_MESSAGE)]
         for number, page in enumerate(pages, 1):
-            part = f" ({number}/{len(pages)})" if len(pages) > 1 else ""
-            await ui_v2.send(admin_user, ui_v2.post(f"{theme.allianceIcon} Your Alliances{part}", "\n".join(page)))
+            await admin_user.send(embed=discord.Embed(
+                title=f"{title} (Page {number}/{len(pages)})", description="\n".join(page), color=theme.emColor1))
 
         logger.info("Activation messages sent to admin user.")
 

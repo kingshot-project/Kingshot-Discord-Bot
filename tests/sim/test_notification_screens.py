@@ -4,6 +4,7 @@ import sys
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
+import discord
 import pytest
 
 from cogs.notification_event_types import EVENT_CONFIG as EVENTS
@@ -247,12 +248,12 @@ async def test_paused_notifications_message(sim):
     _db("UPDATE bear_notifications SET is_enabled = 0, auto_disabled_at = '2026-01-01T10:00:00'")
     menu = sys.modules["cogs.notification_menu"]
     system = sim.bot.get_cog("NotificationSystem")
-    layout = menu.PausedNotificationsNotice(system, "2026-01-01T10:00:00", sim.guild.id, "Two were paused.")
-    message = await sys.modules["cogs.ui_v2"].send(sim.bot.get_channel(sim.channel.id), layout)
-    denied = await sim.click(message, "Turn On Again", user="member")
+    buttons = menu.PausedNotificationsNotice(system, "2026-01-01T10:00:00", sim.guild.id)
+    message = await sim.bot.get_channel(sim.channel.id).send(embed=discord.Embed(title="Paused"), view=buttons)
+    denied = await sim.click(message, "Re-enable", user="member")
     assert denied.screen[1] and "Only bot admins" in denied.screen[0].content
-    done = await sim.click(message, "Turn On Again")
-    assert not done.raised and "Turned on 2 notifications" in text(done.screen[0])
+    done = await sim.click(message, "Re-enable")
+    assert not done.raised and "Re-enabled **2** notification(s)." in done.screen[0].content
     assert _db("SELECT COUNT(*) FROM bear_notifications WHERE is_enabled = 1 AND auto_disabled_at IS NULL") == [(2,)]
 
 
@@ -461,14 +462,14 @@ async def test_schedule_board(sim):
     page = await _ok(sim.click(page, "Create"))
     assert "Board posted" in text(page)
     board = await _board_text(sim)
-    assert title(board).endswith("Upcoming Events") and "Reminder 0" in text(board)
+    assert "Upcoming Event Schedule" in text(board) and "Reminder 0" in text(board)
 
     assert "1 to 30" in await _refused(_form(sim, page, "Events per Page", {"Events per page (1-30)": "99"}))
     page = await _ok(_form(sim, page, "Events per Page", {"Events per page (1-30)": "3"}))
     board = await _board_text(sim)
-    assert "Page 1/" in " ".join(labels(board))
+    assert "Page 1 of" in text(board)
     turned = (await sim.click(board, "Next", user="member")).screen[0]
-    assert "Page 2/" in " ".join(labels(turned)) and text(turned) != text(board)
+    assert "Page 2 of" in text(turned) and text(turned) != text(board)
 
     page = await _ok(_form(sim, page, "Timezone", {"Timezone": "UTC+3"}))
     for toggle in ("Local Times", "Repeats", "Paused Notifications", "Daily Reset", "Pinned"):

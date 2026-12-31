@@ -990,8 +990,8 @@ class MinisterSheet(commands.Cog):
             return ImportReport(error=IMPORT_FAILED)
 
     async def show_problems(self, interaction: discord.Interaction, back):
-        await show_privately(interaction, problems_page(self.svs_conn, interaction.guild.id, back),
-                             edits_in_place(interaction, back))
+        await show_privately(interaction, edits_in_place(interaction, back),
+                             view=problems_page(self.svs_conn, interaction.guild.id, back))
 
 
 async def setup(bot):

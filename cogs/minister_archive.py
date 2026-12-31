@@ -196,10 +196,17 @@ class ArchiveDay(ArchivePage):
 
     async def post_clicked(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        name = self.cog.archive_row(self.guild_id, self.archive_id)[1]
-        for index in range(0, len(self.lines), LINES_PER_PAGE):
-            title = f"{self.day} · {name}" + (" (continued)" if index else "")
-            await ui_v2.send(self.channel, ui_v2.post(title, ui_v2.listing(self.lines[index:index + LINES_PER_PAGE])))
+        _, name, created, _ = self.cog.archive_row(self.guild_id, self.archive_id)
+        parts = [self.lines[index:index + LINES_PER_PAGE] for index in range(0, len(self.lines), LINES_PER_PAGE)]
+        for number, lines in enumerate(parts, start=1):
+            embed = discord.Embed(description="\n".join(lines), color=theme.emColor1)
+            footer = [f"Part {number}/{len(parts)}"] if len(parts) > 1 else []
+            if number == 1:
+                embed.title = f"{theme.listIcon} {self.day} - {name}"
+                footer = [f"Archive from {datetime.fromisoformat(created):%Y-%m-%d}", *footer,
+                          f"Total: {len(self.lines)} appointments"]
+            embed.set_footer(text=" • ".join(footer))
+            await ui_v2.send(self.channel, embed)
         await self.reopen(interaction, notice=f"{theme.verifiedIcon} Posted in {self.channel.mention}.")
 
     async def back_clicked(self, interaction: discord.Interaction):
@@ -343,9 +350,9 @@ class MinisterArchive(commands.Cog):
                                   additional_data=json.dumps(details))
         post = self.bot.get_cog("MinisterPost")
         if post:
-            await post.send_log(guild_id, "Every day cleared",
-                                f"{count_text(cleared, 'booking')} removed after archiving. Sign-ups start over for the "
-                                f"next {EVENT_NAME}.", actor, "Cleared by", "emColor4")
+            await post.send_log(guild_id, f"{theme.trashIcon} All Minister Appointments Cleared",
+                                f"All {cleared} appointments cleared after archiving.\n\n"
+                                f"Ready for next {EVENT_NAME} prep week.", actor, "Cleared by", discord.Color.orange())
 
     async def save_for_menu(self, guild_id: int, name: str, actor) -> tuple[int | None, int]:
         leaders = self.bot.get_cog("MinisterLeaders")
@@ -418,9 +425,13 @@ class MinisterArchive(commands.Cog):
             self.svs_conn.execute("DELETE FROM minister_archives WHERE archive_id = ?", (archive_id,))
         post = self.bot.get_cog("MinisterPost")
         if post:
-            await post.send_log(guild_id, "Archive deleted",
-                                f"**{name}** with {count_text(count, 'booking')}, saved {shown_date(created)} by {author}",
-                                interaction.user, "Deleted by", "emColor2")
+            await post.send_log(guild_id, f"{theme.trashIcon} Archive Deleted",
+                                f"**Archive:** {name}\n"
+                                f"**Archive ID:** {archive_id}\n"
+                                f"**Appointments Deleted:** {count}\n"
+                                f"**Originally Created:** {datetime.fromisoformat(created):%Y-%m-%d %H:%M:%S}\n"
+                                f"**Originally Created By:** {author}",
+                                interaction.user, "Deleted by", discord.Color.dark_red())
         await self.show_archive_menu(interaction, f"{theme.verifiedIcon} Deleted **{name}**.")
 
     async def show_change_history(self, interaction: discord.Interaction, archive_id: int | None = None,

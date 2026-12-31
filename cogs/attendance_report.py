@@ -106,6 +106,48 @@ def _player_line(record) -> str:
     return line
 
 
+SORTED_BY = {
+    "points_desc": "Sorted by Points (Highest to Lowest)",
+    "name_asc": "Sorted by Name (A-Z)",
+    "name_asc_all": "Sorted by Name (A-Z, All Users)",
+    "last_attended_first": "Sorted by Last Attended (Most Recent First)",
+}
+
+
+def _channel_line(record) -> str:
+    fid, name, status, points, last, _, _ = record
+    line = f"{status_icon(status)} **{_shaped_name(name or 'Unknown')}**"
+    if not str(fid).startswith("-"):  # a made-up ID of an unmatched screenshot row
+        line += f" (ID: {fid})"
+    if points:
+        line += f" | **{points:,}** points"
+    if last != "N/A":
+        last_status, in_brackets, day = last.partition(" (")
+        icons = {_status_text(known): status_icon(known) for known in ("present", "absent", "not_recorded")}
+        line += " | Last: " + (f"{icons.get(last_status, last_status)} ({day}" if in_brackets else last)
+    return line
+
+
+def _channel_embeds(report: dict) -> list[discord.Embed]:
+    """The report as it's posted in a channel: the picture, or the players over as many embeds as it takes."""
+    title = f"{theme.chartIcon} Attendance Report - {report['alliance_name']}"
+    session = f"**Session:** {report['session_name']} [{event_type_display(report['event_type'])[0]}]"
+    total = f"**Total Marked:** {report['total_players']} players"
+    if report['image']:
+        embed = discord.Embed(title=title, description=f"{session}\n{total}", color=discord.Color.blue())
+        return [embed.set_image(url=f"attachment://{IMAGE_NAME}")]
+    pages = split_pages([
+        f"{theme.chartIcon} **SUMMARY**", session, f"**Alliance:** {report['alliance_name']}",
+        f"**Date:** {str(report['event_date'])[:10] if report['event_date'] else 'N/A'}", total,
+        f"**Present:** {report['present_count']} | **Absent:** {report['absent_count']}", "",
+        f"{theme.membersIcon} **PLAYER DETAILS**", theme.middleDivider, *map(_channel_line, report['records'])])
+    embeds = [discord.Embed(title=title if n == 1 else f"{title} (Page {n})", color=theme.emColor1,
+                            description=page if n == 1 else f"{theme.membersIcon} **PLAYER DETAILS** (continued)\n{page}")
+              for n, page in enumerate(pages, 1)]
+    embeds[-1].set_footer(text=SORTED_BY[report['sort']])
+    return embeds
+
+
 class AttendanceReportView(ui_v2.MenuLayout):
     """One session's report as pages of text or as a picture. Marking uses it as a preview of unsaved marks."""
 
@@ -408,16 +450,9 @@ class AttendanceReport(commands.Cog):
         if not channel.permissions_for(interaction.user).send_messages:
             await ui_v2.tell(interaction, f"{theme.deniedIcon} You can't write in {channel.mention}.")
             return
-        report, title = view.report, f"{theme.chartIcon} Attendance Report"
         try:
-            if report['image']:
-                await ui_v2.send(channel, ui_v2.post(title, report['summary'], ui_v2.image(IMAGE_NAME)),
-                                 file=view.picture())
-            else:
-                pages = report['pages']
-                for n, page in enumerate(pages, 1):
-                    head = title if len(pages) == 1 else f"{title} {n}/{len(pages)}"
-                    await ui_v2.send(channel, ui_v2.post(head, *([report['summary']] if n == 1 else []), page))
+            for embed in _channel_embeds(view.report):
+                await ui_v2.send(channel, embed, file=view.picture())
         except discord.HTTPException as e:
             logger.error(f"Posting an attendance report failed: {e}")
             print(f"[ERROR] Posting an attendance report failed: {e}")
@@ -430,10 +465,12 @@ class AttendanceReport(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         try:
             await interaction.user.send(
-                f"{theme.chartIcon} **Attendance Report**\n"
-                f"**Session:** {report['session_name']}\n"
+                f"{theme.chartIcon} **Attendance Report Export**\n"
+                f"**Format:** {format_type.upper()}\n"
                 f"**Alliance:** {report['alliance_name']}\n"
-                f"**Event:** {event_type_display(report['event_type'])[0]}",
+                f"**Session:** {report['session_name']}\n"
+                f"**Event Type:** {event_type_display(report['event_type'])[0]}\n"
+                f"**Total Records:** {report['total_players']}",
                 file=self._export_file(format_type, report))
         except discord.Forbidden:
             await ui_v2.tell(interaction, f"{theme.deniedIcon} Your DMs are closed. Allow DMs from this server "

@@ -99,11 +99,11 @@ async def test_attendance_channel_cycles_editors(sim):
 
 
 async def _post_upload_panel(sim, uploader="owner"):
-    from cogs.attendance_ocr_parsers import _ProgressView, build_session
+    from cogs.attendance_ocr_parsers import _ProgressButtons, build_session
     channel = sim.bot.get_channel(sim.channel.id)
     session = build_session("power_rankings", cog=sim.bot.get_cog("AttendanceOCR"), channel=channel,
                             uploader=sim.users[uploader], alliance_id=ALLIANCE_ID)
-    session.progress_message = await channel.send(view=_ProgressView(session))
+    session.progress_message = await channel.send(embed=session.progress_embed(), view=_ProgressButtons(session))
     await sim.env.settle()
     return sim.current(session.progress_message), session
 
@@ -117,4 +117,4 @@ async def test_attendance_upload_panel_follows_editors_setting(sim):
 
     set_ocr_review_editors(ALLIANCE_ID, "anyone")
     await sim.click(sim.current(panel), "Cancel", user="member")
-    assert session.cancelled and title(sim.current(panel)).endswith("Upload Cancelled")
+    assert session.cancelled and title(sim.current(panel)).endswith("Upload cancelled")

@@ -80,8 +80,8 @@ def _run(cog):
     """Runs the command. Returns every message as its title and its lines."""
     click, messages = Click(guild_id=GUILD), []
 
-    async def keep(view, **_):
-        messages.append(v2_text(view).split("\n"))
+    async def keep(embed, **_):
+        messages.append(v2_text(embed).split("\n"))
     click.edit_original_response = keep
     click.followup = SimpleNamespace(send=keep)
     asyncio.run(ms.MinisterSchedule.minister_list.callback(cog, click, appointment_type=DAY, all_or_available="all"))
@@ -125,8 +125,8 @@ def test_long_minister_list_sends_the_remainder_on_whole_lines():
     assert len(before) == len(slots)
     assert [line for message in messages for line in message[1:]] == lines
     assert all(len("\n".join(message)) <= 4000 for message in messages)
-    assert [message[0] for message in messages] == [f"## Schedule for {DAY}"] + [
-        f"## Schedule for {DAY} (continued)"] * (len(messages) - 1)
+    assert [message[0] for message in messages] == [f"Schedule for {DAY}"] + [
+        f"Schedule for {DAY} (continued)"] * (len(messages) - 1)
     assert len(messages) > 1
 
 
@@ -143,4 +143,4 @@ def test_minister_list_day_that_fits_stays_one_message():
 
     assert _rows(svs) == before
     assert len(before) == len(slots)
-    assert messages == [[f"## Schedule for {DAY}", *lines]]
+    assert messages == [[f"Schedule for {DAY}", *lines]]

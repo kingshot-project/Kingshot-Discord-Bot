@@ -182,3 +182,15 @@ async def test_commands(sim):
     await run("global", theme_name="default")
     assert "Delete" in labels(await run("delete", theme="Quick"))
     assert "can't be deleted" in (await run("delete", theme="default")).content
+
+
+async def test_dividers_can_be_changed_and_reset(sim):
+    page = await _ok(sim.click(await _create(sim), "Dividers"))
+    form = await sim.click(page, "Middle")
+    refused = await sim.submit_modal(form, {"Length (1-99)": "0", "In a grey box": ["0"]})
+    assert refused.screen[1] and "from 1 to 99" in refused.screen[0].content
+    page = await _ok(sim.submit_modal(await sim.click(page, "Middle"), {"Start": "<", "Pattern": "-=", "End": ">", "Length (1-99)": "7",
+                                                                              "In a grey box": ["1"]}))
+    assert "`<-=-=->`" in text(page) and "Middle divider changed" in text(page)
+    page = await _ok(sim.click(page, "Reset Dividers"))
+    assert "<-=" not in text(page) and _stored("SELECT dividerLength3 FROM pimpsettings WHERE themeName = 'Winter'") == [(20,)]

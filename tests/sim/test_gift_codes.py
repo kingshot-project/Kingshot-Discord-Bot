@@ -193,11 +193,11 @@ async def test_a_redemption_posts_its_progress_and_results(sim, answers):
     assert await _module().use_giftcode_for_alliance(_cog(sim), ALLIANCE_ID, "CODE00")
 
     messages = [m async for m in sim.bot.get_channel(sim.channel.id).history(oldest_first=True)]
-    assert len(messages) == 4 and all(m.flags.components_v2 for m in messages)
+    assert len(messages) == 4 and all(m.embeds for m in messages)
     assert [title(m).split(" ", 1)[1] for m in messages] == [
-        "Redemption Complete", "Redeemed (1)", "Already Redeemed (1)", "Failed (1)"]
+        "Gift Code Process Complete: CODE00", "Redeemed - CODE00 (1)", "Already Redeemed - CODE00 (1)", "Failed - CODE00 (1)"]
     progress = text(messages[0])
-    assert "3 of 3 members" in progress and "**Failed:** `1`" in progress and "Why it failed" in progress
+    assert "**Total Members:** `3`" in progress and "Error Breakdown" in progress
     assert MEMBERS[0][1] in text(messages[1]) and MEMBERS[2][1] in text(messages[3])
 
 
@@ -210,7 +210,7 @@ async def test_progress_continues_on_a_message_from_an_older_version(sim, answer
     process = {"id": 1, "details": {"progress_message_id": old.id}}
     assert await _module().use_giftcode_for_alliance(_cog(sim), ALLIANCE_ID, "CODE00", process=process)
     now = sim.current(old)
-    assert not now.embeds and title(now).endswith("Redemption Complete")
+    assert title(now).endswith("Gift Code Process Complete: CODE00")
 
 
 async def test_results_of_a_full_alliance_fit(sim):
@@ -234,7 +234,7 @@ async def test_a_code_posted_in_the_channel_is_answered(sim, monkeypatch):
     await _module()._send_validation_response(posted, "SNOWDAY", None, "No answer yet")
     await _module()._send_existing_code_response(posted, "SNOWDAY")
     titles = [title(m) async for m in channel.history(oldest_first=True, after=posted)]
-    assert [t.split(" ", 1)[1] for t in titles] == ["Gift Code Added", "Gift Code Saved", "Gift Code Already Known"]
+    assert [t.split(" ", 1)[1] for t in titles] == ["Gift Code Validated", "Gift Code Added (Validating)", "Gift Code Already Known"]
 
 
 # --- Settings ---
@@ -281,7 +281,7 @@ async def test_channel_history_scan(sim, monkeypatch):
     done = await _ok(sim.click(confirm, "Start Scan"))
     assert title(done).endswith("Scan Complete") and "Found **1 gift code**" in text(done)
     posts = [text(m) async for m in sim.bot.get_channel(sim.channel.id).history()]
-    assert any("Channel History Scan" in post and "`SNOWDAY`" in post for post in posts)
+    assert any("History Scan Results" in post and "`SNOWDAY`" in post for post in posts)
     assert title(await _ok(sim.click(done, "Back"))).endswith("Alliance Gift Code Settings")
 
 

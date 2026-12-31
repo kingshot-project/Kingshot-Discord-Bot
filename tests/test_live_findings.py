@@ -3,23 +3,12 @@ import sqlite3
 from types import SimpleNamespace
 
 import cogs.attendance as attendance
-import cogs.attendance_ocr_setup as ocr_setup
-import cogs.bear_track as bear_track
 import cogs.bot_main_menu as main_menu
 import cogs.notification_fields as fields
-from cogs.pimp_my_bot import theme
 
 
 def test_made_up_ids_stay_hidden():
     assert attendance.id_text(123) == " `123`" and attendance.id_text(-5) == attendance.id_text("-5") == ""
-
-
-def test_info_messages_have_no_dividers(monkeypatch):
-    monkeypatch.setattr(ocr_setup, "get_enabled_events", lambda channel_id: ["foundry_battle"])
-    monkeypatch.setattr(ocr_setup, "get_channel_settings", lambda channel_id: {"alliance_id": 1})
-    monkeypatch.setattr(ocr_setup, "get_ocr_upload_admin_only", lambda alliance_id: False)
-    for text in (bear_track.render_bear_info_message(), ocr_setup.render_info_message(1)):
-        assert theme.upperDivider not in text and theme.lowerDivider not in text
 
 
 def test_picked_member_keeps_their_name(monkeypatch):

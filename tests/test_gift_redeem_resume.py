@@ -14,6 +14,7 @@ import cogs.gift_redemption as gr
 class FakeMsg:
     def __init__(self, mid):
         self.id = mid
+        self.flags = types.SimpleNamespace(components_v2=False)
         self.edits = []
 
     async def edit(self, **kw):

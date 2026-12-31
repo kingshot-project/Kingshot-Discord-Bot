@@ -219,9 +219,14 @@ class AttendanceOCR(commands.Cog):
         sees activity during the slow classification OCR. Returns the message so
         the session can reuse it in place, or None if it couldn't be posted."""
         try:
-            return await ui_v2.send(channel, ui_v2.post(
-                f"{theme.documentIcon} Screenshot Upload",
-                f"{theme.processingIcon} Reading your screenshots…"))
+            return await ui_v2.send(channel, discord.Embed(
+                title=f"{theme.searchIcon} Reading your screenshots…",
+                description=(
+                    f"{theme.upperDivider}\n"
+                    f"{theme.processingIcon} Reading the text from your upload, please wait...\n"
+                    f"{theme.lowerDivider}"
+                ),
+                color=theme.emColor1))
         except discord.HTTPException:
             return None
 

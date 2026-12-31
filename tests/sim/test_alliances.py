@@ -288,7 +288,30 @@ async def test_remove_asks_first_and_is_logged(sim):
     page = await _ok(sim.click(await _ok(sim.click(page, "Remove")), "Remove"))
     assert "Removed 1 member" in text(page) and not _stored("SELECT 1 FROM users WHERE fid = 10001")
     log, = await _posts(sim)
-    assert title(log).endswith("Members Removed") and "Frosty (`10001`)" in text(log)
+    assert title(log).endswith("Bulk Member Removal") and "10001 - Frosty" in text(log)
+
+
+async def test_discord_links_of_several_members_are_removed_at_once(sim):
+    from cogs.minister_signup import get_player, upsert_player
+    _change("UPDATE users SET discord_id = 100 WHERE fid IN (10001, 10002)")
+    with closing(sqlite3.connect("db/svs.sqlite")) as svs, svs:
+        upsert_player(svs, 10001, discord_id=100)
+    _change("INSERT INTO alliance_logs VALUES (?, ?)", ALLIANCE_ID, sim.channel.id, db="settings")
+    page = await _ok(sim.submit_modal(await sim.click(await manage_members(sim), "Select IDs"),
+                                      {"IDs, separated by commas or lines": "10001, 10002, 10003"}))
+    assert "Discord" not in labels(page)
+    asked = await _ok(sim.click(page, "Unlink"))
+    assert "Unlink 2 members from Discord?" in title(asked) and "Blizzard" not in text(asked)
+    page = await _ok(sim.click(asked, "Back"))
+    assert "3 members selected" in text(page) and _stored("SELECT COUNT(discord_id) FROM users") == [(2,)]
+    page = await _ok(sim.click(await _ok(sim.click(page, "Unlink")), "Remove Links"))
+    assert "Unlinked 2 members from Discord" in text(page) and "<@100>" not in text(page)
+    assert "Unlink" in labels(page) and "Unlink" not in labels(page, enabled_only=True)
+    assert _stored("SELECT COUNT(*), COUNT(discord_id) FROM users") == [(3, 0)]
+    with closing(sqlite3.connect("db/svs.sqlite")) as svs:
+        assert get_player(svs, 10001)["discord_id"] is None
+    log, = await _posts(sim)
+    assert title(log).endswith("Discord Links Removed") and "ID2: 10002 - Glacier" in text(log)
 
 
 async def test_discord_link_is_set_and_removed(sim):
@@ -331,7 +354,7 @@ async def test_add_members_shows_its_progress_privately(sim):
     click = await sim.submit_modal(form, {"IDs, or a pasted CSV or TSV table": "10001\n888"})
     assert not click.problems(), click.problems()
     message, private = click.screen
-    assert private and "Test Alliance" in title(message) and "Added" in text(message)
+    assert private and "User Addition" in title(message) and "Successfully Added" in text(message)
 
 
 async def test_member_added_report_fits_a_message(sim):
@@ -407,7 +430,7 @@ async def test_transfer_on_a_big_server(big_sim):
 async def _exported(sim, user="owner"):
     dm = await (await sim.bot.fetch_user(sim.users[user].id)).create_dm()
     message = [m async for m in dm.history(limit=1)][0]
-    return message.content, (await message.attachments[0].read()).decode().splitlines()
+    return text(message), (await message.attachments[0].read()).decode().splitlines()
 
 
 async def test_export_everything_or_the_listed_members(sim):
@@ -416,7 +439,7 @@ async def test_export_everything_or_the_listed_members(sim):
     page = await _ok(sim.click(page, "Export"))
     assert "sent to you as a direct message" in text(page)
     content, lines = await _exported(sim)
-    assert "All Alliances** · 3 members" in content and lines[1].startswith("Test Alliance,10001,Frosty,30,1")
+    assert "**Alliance:** All Alliances" in content and "**Total Members:** 3\n" in content and lines[1].startswith("Test Alliance,10001,Frosty,30,1")
     page = await _ok(sim.select(await manage_members(sim), PICK_MEMBERS, "Frosty"))
     page = await _ok(sim.submit_modal(await sim.click(page, "Filter"), {"Name contains": "Bliz"}))
     page = await _ok(sim.click(page, "Export"))
@@ -432,7 +455,7 @@ async def test_export_holds_only_the_alliances_of_the_admin(big_sim):
     page = await sim.walk("Alliances", "Export Members", user="server")
     page = await _ok(sim.click(await _ok(sim.click(page, "Next", user="server")), "Export", user="server"))
     content, lines = await _exported(sim, "server")
-    assert "3003 members" in content and len(lines) == 3004
+    assert "**Total Members:** 3003" in content and len(lines) == 3004
 
 
 # --- Power Rankings ---
@@ -493,7 +516,7 @@ async def test_history_shows_power_changes_and_posts_them(sim):
     page = await _ok(_pick_channel(sim, page, 0, sim.channel))
     assert f"Posted in <#{sim.channel.id}>" in text(page)
     post, = await _posts(sim)
-    assert "Power Changes · Test Alliance" in title(post) and "Requested by" in text(post)
+    assert "Recent Power Changes - Test Alliance" in title(post)
 
 
 async def test_history_of_a_big_alliance(big_sim):

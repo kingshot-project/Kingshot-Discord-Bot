@@ -105,6 +105,12 @@ def dm_text(day: str, time_slot: str, slot_unix_value: int, server: str | None =
     return f"Your **{day}** slot{where} starts <t:{unix}:R>, at `{time_slot}` UTC (<t:{unix}:t> your time)."
 
 
+def dm_embed(day: str, time_slot: str, slot_unix_value: int, server: str | None = None) -> discord.Embed:
+    embed = discord.Embed(title=f"{theme.bellIcon} Minister Slot Reminder",
+                          description=dm_text(day, time_slot, slot_unix_value, server), color=theme.emColor1)
+    return embed.set_footer(text=ACTIVE_FOOTER)
+
+
 def closed_message(nickname, fid, day: str, time_slot: str) -> str:
     return (f"**{nickname or fid}** ({fid}) has private messages closed, so the reminder for "
             f"**{day}** at `{time_slot}` UTC wasn't delivered.")
@@ -438,7 +444,7 @@ async def _log_closed(bot, nickname, item: dict) -> None:
     post = bot.get_cog("MinisterPost")
     if post is None:
         return
-    await post.send_log(item["guild"], f"{theme.muteIcon} Reminder not delivered",
+    await post.send_log(item["guild"], f"{theme.muteIcon} Reminder Not Delivered",
                         closed_message(nickname, item["fid"], item["day"], item["time"]), color="emColor4")
 
 
@@ -450,8 +456,8 @@ async def _deliver(bot, svs, users, item: dict, person, opted: set[int]) -> None
     try:
         user = await bot.fetch_user(discord_id)
         guild = bot.get_guild(item["guild"])
-        text = dm_text(item["day"], item["time"], item["instant"], getattr(guild, "name", None))
-        await user.send(view=ReminderDm(False, text))
+        embed = dm_embed(item["day"], item["time"], item["instant"], getattr(guild, "name", None))
+        await user.send(embed=embed, view=ReminderButtons(False))
     except discord.Forbidden:
         if _record(svs, item, CLOSED) and not _already_closed(svs, users, discord_id, item):
             await _log_closed(bot, nickname, item)
@@ -507,34 +513,24 @@ async def run_once(bot, *, now=None, svs=None, users=None) -> None:
             users.close()
 
 
-def _sent_text(message) -> str:
-    """The text of a reminder that was sent before, also by an older version of the bot."""
-    if message.embeds:
-        return message.embeds[0].description or ""
-    texts = [part.content for part in discord.ui.LayoutView.from_message(message).walk_children()
-             if isinstance(part, discord.ui.TextDisplay)]
-    return texts[1] if len(texts) > 1 else ""
-
-
 async def _toggle(interaction, stopped: bool) -> None:
     with closing(sqlite3.connect(SVS_PATH, timeout=30.0)) as conn:
         set_stopped(conn, interaction.user.id, stopped)
-    await ReminderDm(stopped, _sent_text(interaction.message)).display(interaction)
+    embeds = [embed.set_footer(text=STOPPED_FOOTER if stopped else ACTIVE_FOOTER) for embed in interaction.message.embeds]
+    await interaction.response.edit_message(embeds=embeds, view=ReminderButtons(stopped))
 
 
-class ReminderDm(ui_v2.MenuLayout):
-    """The private message before a slot, with Stop reminders, or Resume once this player has stopped."""
+class ReminderButtons(ui_v2.Buttons):
+    """Stop reminders under the private message, or Resume once this player has stopped."""
 
-    def __init__(self, stopped: bool, text: str = "Reminder"):
-        super().__init__(timeout=None)
+    def __init__(self, stopped: bool):
         if stopped:
             button = ui_v2.button(RESUME_LABEL, self.resume_clicked, emoji=theme.bellIcon)
             button.custom_id = RESUME_ID
         else:
             button = ui_v2.button(STOP_LABEL, self.stop_clicked, emoji=theme.muteIcon)
             button.custom_id = STOP_ID
-        self.show(ui_v2.header(theme.bellIcon, "Minister Slot Reminder"), ui_v2.text(text),
-                  ui_v2.note(STOPPED_FOOTER if stopped else ACTIVE_FOOTER), ui_v2.separator(), ui_v2.row(button))
+        super().__init__(ui_v2.row(button))
 
     async def stop_clicked(self, interaction: discord.Interaction):
         await _toggle(interaction, True)
@@ -624,7 +620,7 @@ def start(bot) -> None:
     global _bot
     _bot = bot
     for stopped in (False, True):
-        bot.add_view(ReminderDm(stopped))
+        bot.add_view(ReminderButtons(stopped))
     if not reminder_loop.is_running():
         reminder_loop.start()
 

@@ -30,6 +30,10 @@ KINDS = {
        for key, label in (("power", "Power"), ("combat_power", "Combat Power"))},
 }
 
+# kind: (icon, name, change) in the post for the channel
+POST_TITLES = {"level": ("stoveIcon", "Town Center Level", "Level Change"),
+               "name": ("editListIcon", "Nickname", "Nickname Change")}
+
 
 def load_changes(kind: str, period: str, fids) -> list[tuple]:
     """(fid, old, new, date), newest first."""
@@ -169,11 +173,47 @@ class HistoryView(AllianceLayout):
                   ui_v2.row(ui_v2.button("Back", self.refresh, emoji=theme.backIcon)))
         await page.display(interaction)
 
+    def _channel_post(self) -> discord.Embed:
+        """The changes on this page, of the alliance or of the picked member."""
+        label, _, _, _, _, show = KINDS[self.kind]
+        icon, name, change = POST_TITLES.get(self.kind, ("chartIcon", label, "Change"))
+        member = next((m for m in self.members if str(m["fid"]) == self.member), None)
+        period = f"in the last {PERIODS[self.period][5:]}" if self.period != "all" else "of all time"
+        embed = discord.Embed(color=theme.emColor1)
+        if member:
+            now = member["furnace_lv"] if self.kind in ("level", "name") else member[self.kind]
+            embed.title = f"{getattr(theme, icon)} {name} History"
+            embed.description = (
+                f"**Player:** `{member['nickname']}`\n"
+                f"**ID:** `{self.member}`\n"
+                f"**Current {'Level' if self.kind in ('level', 'name') else label}:** "
+                f"`{format_furnace_level(now) if self.kind in ('level', 'name') else show(now or 0)}`\n"
+                f"Showing changes {period}\n"
+                f"{theme.upperDivider}\n")
+        else:
+            embed.title = f"{getattr(theme, icon)} Recent {name.removeprefix('Town Center ')} Changes - {self.alliance_name}"
+            embed.description = (
+                f"Showing changes {period}\n"
+                f"{theme.upperDivider}\n"
+                f"Total Changes: {len(self.changes)}\n"
+                f"Page {self.page + 1}/{max(1, -(-len(self.changes) // self.PAGE_SIZE))}\n"
+                f"{theme.lowerDivider}\n")
+        old_icon, new_icon = {"level": (f"{theme.stoveOldIcon} ", f"➜ {theme.stoveIcon}"),
+                              "name": (f"{theme.avatarOldIcon} ", f"➜ {theme.avatarIcon}")}.get(
+                                  self.kind, ("", theme.forwardIcon))
+        first = self.page * self.PAGE_SIZE
+        for fid, old, new, date in self.changes[first:first + self.PAGE_SIZE]:
+            value = f"{old_icon}`{show(old) if old not in (None, '') else '-'}` {new_icon} `{show(new)}`"
+            if self.kind in alliance_power_changes.METRICS and old:
+                value += f"  {alliance_power_changes.format_delta((new - old) / old * 100)}"
+            embed.add_field(name=f"{change} at {date}" if member else f"{self.names[str(fid)]} (ID: {fid})",
+                            value=value if member else f"{value}\n{theme.timeIcon} {date}", inline=False)
+        return embed
+
     async def _post(self, interaction: discord.Interaction):
         channel_id = int(interaction.data["values"][0])
-        label, icon, *_ = KINDS[self.kind]
-        post = ui_v2.post(f"{getattr(theme, icon)} {label} Changes · {self.alliance_name}", self._summary(),
-                          self._shown(), ui_v2.note(f"Requested by {interaction.user.mention}"))
+        post = self._channel_post()
+        post.set_footer(text=f"Requested by {interaction.user.display_name}")
         try:
             channel = self.cog.bot.get_channel(channel_id) or await self.cog.bot.fetch_channel(channel_id)
             await ui_v2.send(channel, post)

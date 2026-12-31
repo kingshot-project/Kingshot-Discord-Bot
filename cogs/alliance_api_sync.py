@@ -1125,7 +1125,7 @@ def summary(result: RunResult, scope: str) -> dict:
 
 # --- Sync Log: one message per alliance, progress while the run goes, then the results --
 
-PAGE_LENGTH = 3700  # leaves room for the title and the removal note
+PAGE_LENGTH = 4000
 PROGRESS_EDIT_SECONDS = 15.0
 NO_CHANGES = "Everyone checked is already up to date."
 REMOVED_NOTE = ", removed from the alliance"
@@ -1133,12 +1133,12 @@ HISTORY_SECTIONS = (("level", "Town Center", "stoveIcon"), ("name", "Names", "ed
                     ("state", "Kingdom", "stateIcon"))
 
 
-def sync_log_post(name, *parts, color=None) -> ui_v2.MenuLayout:
-    return ui_v2.post(f"{theme.retryIcon} Player Sync: {name}", *parts, color=color)
+def sync_log_embed(name, description, color) -> discord.Embed:
+    return discord.Embed(title=f"{theme.retryIcon} Player Sync: {name}", description=description, color=color)
 
 
-def progress_post(name, done, total) -> ui_v2.MenuLayout:
-    return sync_log_post(name, f"{_out_of(done, total)} checked so far.")
+def progress_embed(name, done, total) -> discord.Embed:
+    return sync_log_embed(name, f"Syncing {name}…\n{_out_of(done, total)} checked so far.", theme.emColor1)
 
 
 def _out_of(done, total) -> str:
@@ -1210,9 +1210,9 @@ def power_line(result: RunResult, alliance) -> str | None:
 def _body(sections, power) -> list:
     lines = []
     for section in sections:
-        lines += [""] + section
+        lines += [theme.middleDivider] + section
     if power:
-        lines += ["", power]
+        lines += [theme.middleDivider, power]
     return lines
 
 
@@ -1299,7 +1299,7 @@ class SyncLogReporter:
                 logger.warning(f"Player Sync: Sync Log channel {channel_id} for {name} wasn't found, "
                                f"no message posted")
                 return
-            message = await ui_v2.send(channel, progress_post(name, 0, total))
+            message = await ui_v2.send(channel, progress_embed(name, 0, total))
         except Exception as e:
             logger.warning(f"Player Sync: couldn't post in the Sync Log channel for {name}: {e}")
             return
@@ -1315,7 +1315,7 @@ class SyncLogReporter:
             post.skipped += 1
         if self.clock() - post.edited_at >= PROGRESS_EDIT_SECONDS:
             post.edited_at = self.clock()
-            await self._edit(alliance, progress_post(post.name, post.done, post.total))
+            await self._edit(alliance, progress_embed(post.name, post.done, post.total))
 
     async def finish(self, result: RunResult):
         for alliance, post in list(self.posts.items()):
@@ -1333,16 +1333,15 @@ class SyncLogReporter:
             await self._publish(alliance, post, pages(lines), color, keep_minutes)
 
     async def _publish(self, alliance, post, texts, color, keep_minutes):
-        layouts = []
-        for i, text in enumerate(texts, 1):
-            last = [ui_v2.note(removal_note(keep_minutes))] if keep_minutes and i == len(texts) else []
-            layouts.append(sync_log_post(_titled(post.name, i, len(texts)), text, *last, color=color))
-        if not await self._edit(alliance, layouts[0]):
+        embeds = [sync_log_embed(_titled(post.name, i, len(texts)), text, color) for i, text in enumerate(texts, 1)]
+        if keep_minutes:
+            embeds[-1].set_footer(text=removal_note(keep_minutes))
+        if not await self._edit(alliance, embeds[0]):
             return
         messages = [post.message]
-        for layout in layouts[1:]:
+        for embed in embeds[1:]:
             try:
-                messages.append(await ui_v2.send(post.channel, layout))
+                messages.append(await ui_v2.send(post.channel, embed))
             except Exception as e:
                 logger.warning(f"Player Sync: couldn't post the rest of the results for {post.name}: {e}")
                 break
@@ -1356,10 +1355,10 @@ class SyncLogReporter:
         except Exception as e:
             logger.warning(f"Player Sync: couldn't schedule removal of the Sync Log message for {name}: {e}")
 
-    async def _edit(self, alliance, layout) -> bool:
+    async def _edit(self, alliance, embed) -> bool:
         post = self.posts[alliance]
         try:
-            await ui_v2.change(post.message, layout)
+            await ui_v2.change(post.message, embed)
             return True
         except Exception as e:
             logger.warning(f"Player Sync: couldn't update the Sync Log message for {post.name}: {e}")

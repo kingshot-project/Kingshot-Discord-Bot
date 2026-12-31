@@ -275,8 +275,8 @@ def test_failed_members_reach_the_final_post(monkeypatch):
     shown = {}
 
     async def keep_post(cog, channel, layout, process):
-        async def edit(*, view, **_):
-            shown["text"] = v2_text(view)
+        async def edit(*, embed, **_):
+            shown["text"] = v2_text(embed)
         return types.SimpleNamespace(edit=edit)
 
     monkeypatch.setattr(gr, "_resume_or_post_progress", keep_post)
@@ -292,7 +292,7 @@ def test_sign_error_keeps_its_own_message(monkeypatch):
         titles.append(v2_text(layout))
     monkeypatch.setattr(gr._AllianceRun, "update", update)
     _drive(monkeypatch, "SIGN_ERROR")
-    assert "Redemption Stopped" in titles[-1]
+    assert "Sign Error" in titles[-1]
 
 
 def test_failed_code_does_not_end_the_batch_early(monkeypatch):
@@ -308,4 +308,4 @@ def test_failed_code_does_not_end_the_batch_early(monkeypatch):
     asyncio.run(gr._record_batch_result(cog, "b", 5, True))
     assert batch["alliances"][5]["status"] == "error"
     assert "b" not in cog.redemption_batches
-    assert "Redemption Complete" in v2_text(gr._build_batch_progress(batch))
+    assert "**Progress:** 1/1 alliances" in v2_text(gr._build_batch_progress(batch))

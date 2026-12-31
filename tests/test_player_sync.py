@@ -8,8 +8,6 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 import pytest
-
-from v2_text import v2_text
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -596,8 +594,8 @@ def test_results_list_members_the_api_had_no_data_for_and_still_auto_delete():
     asyncio.run(reporter.start({"10": 2}))
     asyncio.run(reporter.finish(sync.RunResult(checked=2, no_data={"10": [(1, "Alpha"), (2, "Bravo")]})))
     message = found[555].sent[0]
-    assert message.text == (f"Checked `0/2` members.\n\n{sync.theme.warnIcon} **No Data from the API (2)**\n"
-                            f"\u200e**\u2068Alpha\u2069** · `1`\n\u200e**\u2068Bravo\u2069** · `2`\n-# This message removes itself after 5 minutes.")
+    assert message.text == (f"Checked `0/2` members.\n{sync.theme.middleDivider}\n{sync.theme.warnIcon} **No Data from the API (2)**\n"
+                            f"\u200e**\u2068Alpha\u2069** · `1`\n\u200e**\u2068Bravo\u2069** · `2`")
     assert message.deleted_after == 300
 
 
@@ -796,36 +794,29 @@ def test_change_lines_clip_long_names(run_dbs):
 FWD = sync.theme.forwardIcon
 
 class FakeMessage:
-    """Keeps every version of a Sync Log message as (title, text, color)."""
-
-    def __init__(self, view):
-        self.versions = []
+    def __init__(self, embed):
+        self.embeds = [embed]
         self.deleted_after = None
-        self._keep(view)
 
-    def _keep(self, view):
-        title, text = v2_text(view).split("\n", 1)
-        self.versions.append((title, text, view.children[0].accent_colour))
-
-    async def edit(self, view, content=None, embed=None):
-        self._keep(view)
+    async def edit(self, embed, content=None, view=None):
+        self.embeds.append(embed)
 
     async def delete(self, delay=None):
         self.deleted_after = delay
 
     @property
     def text(self):
-        return self.versions[-1][1]
+        return self.embeds[-1].description
 
 
 class FakeChannel:
     def __init__(self, fail=False):
         self.sent, self.fail = [], fail
 
-    async def send(self, view, allowed_mentions=None):
+    async def send(self, embed, allowed_mentions=None):
         if self.fail:
             raise sync.discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "Missing Access")
-        self.sent.append(FakeMessage(view))
+        self.sent.append(FakeMessage(embed))
         return self.sent[-1]
 
 
@@ -841,8 +832,8 @@ def test_progress_message_for_each_alliance_with_a_channel(run_dbs):
     fetch, _ = _fetcher({1: _ok(), 2: _ok(), 3: _ok()})
     _run(fetch, reporter=reporter)
     message, = found[555].sent
-    assert message.versions[0][0].endswith("Player Sync: Wolves")
-    assert message.text == "`0/2` members checked so far."
+    assert message.embeds[0].title.endswith("Player Sync: Wolves")
+    assert message.embeds[0].description == "Syncing Wolves…\n`0/2` members checked so far."
 
 
 def test_progress_edits_at_most_every_15_seconds(run_dbs):
@@ -853,10 +844,10 @@ def test_progress_edits_at_most_every_15_seconds(run_dbs):
     for seconds in (5, 5, 6, 1):
         clock.now += seconds
         asyncio.run(reporter.advance("10"))
-    assert [text for _, text, _ in message.versions[1:]] == ["`3/4` members checked so far."]
+    assert [e.description.split("\n")[1] for e in message.embeds[1:]] == ["`3/4` members checked so far."]
     clock.now += 15
     asyncio.run(reporter.advance("20"))
-    assert len(message.versions) == 2
+    assert len(message.embeds) == 2
 
 
 def test_results_replace_the_progress_message(run_dbs):
@@ -866,9 +857,9 @@ def test_results_replace_the_progress_message(run_dbs):
     asyncio.run(reporter.finish(result))
     message = found[555].sent[0]
     assert len(found[555].sent) == 1
-    assert message.text.startswith(f"Checked `2/2` members.\n\n{sync.theme.editListIcon} **Names (1)**\n"
+    assert message.text.startswith(f"Checked `2/2` members.\n{sync.theme.middleDivider}\n{sync.theme.editListIcon} **Names (1)**\n"
                                    f"\u200e**\u2068Alpha\u2069** renamed to **\u2068Alpha2\u2069** · `1`")
-    assert message.deleted_after is None and "removes itself" not in message.text
+    assert message.deleted_after is None and not message.embeds[-1].footer.text
 
 
 def test_results_without_changes_say_so(run_dbs):
@@ -892,8 +883,7 @@ def test_power_is_counted_not_listed_and_quiet_results_auto_delete():
     changes = [sync.Change("power", fid, "P", 1, 2) for fid in (1, 2)]
     asyncio.run(reporter.finish(sync.RunResult(checked=2, changes={"10": changes})))
     message = found[555].sent[0]
-    assert message.text == f"Checked `0/2` members.\n\n{sync.theme.upIcon} Power updated for 2 members.\n" \
-                           "-# This message removes itself after 5 minutes."
+    assert message.text == f"Checked `0/2` members.\n{sync.theme.middleDivider}\n{sync.theme.upIcon} Power updated for 2 members."
     assert message.deleted_after == 300
 
 
@@ -903,8 +893,8 @@ def test_results_with_history_stay_when_auto_delete_is_on():
     changes = [sync.Change("name", 1, "Alpha", "Alpha", "Alpha2"), sync.Change("power", 1, "Alpha", 1, 2)]
     asyncio.run(reporter.finish(sync.RunResult(checked=1, changes={"10": changes})))
     message = found[555].sent[0]
-    assert message.deleted_after is None and "removes itself" not in message.text
-    assert message.text.endswith(f"renamed to **\u2068Alpha2\u2069** · `1`\n\n{sync.theme.upIcon} Power updated for 1 member.")
+    assert message.deleted_after is None and not message.embeds[-1].footer.text
+    assert message.text.endswith(f"renamed to **\u2068Alpha2\u2069** · `1`\n{sync.theme.middleDivider}\n{sync.theme.upIcon} Power updated for 1 member.")
 
 
 def test_long_results_continue_in_more_messages():
@@ -913,7 +903,7 @@ def test_long_results_continue_in_more_messages():
     changes = [sync.Change("name", fid, "N" * 40, "A" * 40, "B" * 40) for fid in range(100)]
     asyncio.run(reporter.finish(sync.RunResult(checked=100, changes={"10": changes})))
     sent = found[555].sent
-    titles = [message.versions[-1][0] for message in sent]
+    titles = [message.embeds[-1].title for message in sent]
     assert len(sent) > 1 and all(t.endswith(f"Wolves ({i}/{len(sent)})") for i, t in enumerate(titles, 1))
     assert sum(message.text.count("renamed to **\u2068" + "B" * 40) for message in sent) == 100
 
@@ -959,7 +949,7 @@ def test_auto_delete_removes_the_results_after_keep_minutes():
     asyncio.run(reporter.finish(sync.RunResult()))
     message = found[555].sent[0]
     assert message.deleted_after == 300
-    assert message.text.endswith("\n-# This message removes itself after 5 minutes.")
+    assert message.embeds[-1].footer.text == "This message removes itself after 5 minutes."
 
 
 def test_missing_or_forbidden_channel_is_a_warning(run_dbs, caplog):
@@ -1044,7 +1034,7 @@ def test_members_without_a_usable_answer_are_not_counted_as_checked(run_dbs):
     asyncio.run(reporter.finish(_run(fetch, reporter=reporter)))
     message = found[555].sent[0]
     assert message.text == f"Checked `0/2` members.\n\n{sync.theme.warnIcon} {sync.not_checked_text(2)}"
-    assert message.versions[-1][2] == sync.theme.emColor2
+    assert message.embeds[-1].color.value == sync.theme.emColor2
 
 
 def test_partly_answered_run_says_both(run_dbs):
@@ -1054,7 +1044,7 @@ def test_partly_answered_run_says_both(run_dbs):
     message = found[555].sent[0]
     assert message.text == (f"Checked `1/2` members.\n\n{sync.NO_CHANGES}\n\n"
                             f"{sync.theme.warnIcon} {sync.not_checked_text(1)}")
-    assert message.versions[-1][2] == sync.theme.emColor3
+    assert message.embeds[-1].color.value == sync.theme.emColor3
 
 
 def test_paused_message_does_not_count_unanswered_members(run_dbs):
@@ -1511,9 +1501,9 @@ def test_transfer_notes_come_first_in_the_sync_log(run_dbs):
     result = _run(fetch, reporter=reporter)
     result.transfers[0].removed = True
     asyncio.run(reporter.finish(result))
-    assert found[555].sent[0].text == (f"Checked `2/2` members.\n\n"
+    assert found[555].sent[0].text == (f"Checked `2/2` members.\n{sync.theme.middleDivider}\n"
                                        f"{sync.theme.transferIcon} **Transfers (1)**, removed from the alliance\n"
-                                       f"\u200e**\u2068Alpha\u2069** · Kingdom 172 {FWD} 456 · `1`\n\n"
+                                       f"\u200e**\u2068Alpha\u2069** · Kingdom 172 {FWD} 456 · `1`\n{sync.theme.middleDivider}\n"
                                        f"{sync.theme.editListIcon} **Names (1)**\n"
                                        f"\u200e**\u2068Bravo\u2069** renamed to **\u2068Bravo2\u2069** · `2`")
 

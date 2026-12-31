@@ -8,7 +8,7 @@ import discord
 import pytest
 
 import cogs.minister_post as mp
-from v2_text import Click, v2_button, v2_select, v2_text
+from v2_text import Click, v2_button, v2_select
 from cogs.minister_schedule import time_slots
 from cogs.minister_signup import scope_minister_tables, book_slot, ensure_signup_schema, free_slot, member_alliance, set_setting, upsert_player
 
@@ -150,13 +150,13 @@ def my_slot(cog):
 
 def free_times(interaction):
     """The times on offer in every part of the day."""
-    blocks = v2_select(interaction.view, "Pick six hours of the day").options
+    blocks = v2_select(interaction.view, "Pick a six-hour block…").options
     return [time.value for block in blocks for time in v2_select(
-        interaction.pick("Pick six hours of the day", block.value, user_id=3).view, "Pick a free time").options]
+        interaction.pick("Pick a six-hour block…", block.value, user_id=3).view, "Pick a free time…").options]
 
 
 def picked_time(interaction):
-    menu = v2_select(interaction.view, "Pick a free time")
+    menu = v2_select(interaction.view, "Pick a free time…")
     return next(option.value for option in menu.options if option.default)
 
 
@@ -168,7 +168,7 @@ def test_take_confirms_logs_and_refreshes(cog):
     interaction = fake_interaction()
     run(cog.take_slot(interaction, DAY, 1, "14:15"))
     assert shown_text(interaction) == "You're registered for Research Day at 14:15 UTC"
-    assert interaction.labels == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert interaction.labels == ["Change Time", "Cancel My Slot", "Change Tag"]
     assert cog.refreshed == [DAY]
     action, details = cog.logged[0]
     assert action == "add" and details["new_time"] == "14:15" and details["alliance_name"] == "TestAlli"
@@ -286,7 +286,7 @@ def test_my_slot_shows_change_buttons_while_open(cog):
     interaction = fake_interaction(private=False)
     run(cog.show_my_slot(interaction, DAY))
     assert shown_text(interaction) == "You're registered for Research Day at 14:15 UTC"
-    assert interaction.labels == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert interaction.labels == ["Change Time", "Cancel My Slot", "Change Tag"]
 
 
 @pytest.mark.parametrize("make_read_only", [close_research_day, lambda cog: set_setting(cog.svs_conn, GUILD, "mode", "off")])
@@ -313,14 +313,14 @@ def test_change_time_goes_back_to_my_slot(cog):
     book_slot(cog.svs_conn, GUILD, 1, DAY, "14:15", "LOL", 5, "button")
     returned = my_slot(cog).press("Change Time", user_id=3).press("Back", user_id=3)
     assert shown_text(returned) == "You're registered for Research Day at 14:15 UTC"
-    assert returned.labels == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert returned.labels == ["Change Time", "Cancel My Slot", "Change Tag"]
 
 
 def log_channel(cog, monkeypatch):
     sent = []
 
-    async def send(view, allowed_mentions):
-        sent.append(v2_text(view).splitlines())
+    async def send(embed, allowed_mentions):
+        sent.append([embed.title, *embed.description.splitlines(), embed.author.name])
 
     async def avatar(fid):
         return "https://example.invalid/avatar.png"
@@ -338,9 +338,9 @@ def test_self_booking_changes_post_to_the_minister_log_channel(cog, monkeypatch)
     run(cog.take_slot(fake_interaction(), DAY, 1, "15:45"))
     run(cog.cancel_booking(fake_interaction(), DAY, 1))
     assert sent == [
-        [f"## Player added to {DAY}", "[TestAlli] Alice (1) at 14:15", "-# Added by Admin"],
-        [f"## Player rescheduled in {DAY}", "[TestAlli] Alice (1) moved from 14:15 to 15:45", "-# Changed by Admin"],
-        [f"## Player removed from {DAY}", "[TestAlli] Alice (1) was at 15:45", "-# Removed by Admin"]]
+        [f"Player added to {DAY}", "[TestAlli] Alice (1) at 14:15", "Added by Admin"],
+        [f"Player rescheduled in {DAY}", "[TestAlli] Alice (1) moved from 14:15 to 15:45", "Changed by Admin"],
+        [f"Player removed from {DAY}", "[TestAlli] Alice (1) was at 15:45", "Removed by Admin"]]
 
 
 def test_a_missing_log_channel_does_not_stop_the_booking(cog, monkeypatch):
@@ -361,7 +361,7 @@ def test_change_tag_updates_the_booking_and_returns_with_a_notice(cog):
     submitted = fake_interaction()
     run(modal.on_submit(submitted))
     assert shown_text(submitted).startswith("Your alliance tag is now **SiR**.")
-    assert submitted.labels == ["Change Time", "Change Tag", "Cancel My Slot"]
+    assert submitted.labels == ["Change Time", "Cancel My Slot", "Change Tag"]
     assert cog.svs_conn.execute("SELECT alliance_tag FROM appointments WHERE fid = 1").fetchone() == ("SiR",)
     assert cog.refreshed == [DAY]
 

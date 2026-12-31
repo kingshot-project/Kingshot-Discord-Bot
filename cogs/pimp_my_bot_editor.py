@@ -1,15 +1,17 @@
 """
-Theme editor: a theme's icons by category and its colors. Every change is saved as it is made.
+Theme editor: a theme's icons by category, its colors and its dividers. Every change is saved as it is made.
 """
 import re
 import sqlite3
 import time
+from functools import partial
 
 import discord
 
 from . import ui_v2
+from .notification_fields import FieldForm, field
 from .pimp_my_bot import (
-    DEFAULT_EMOJI, DEFAULT_ICON_VALUES, ICON_CATEGORIES, ICON_NAMES, THEME_DB_PATH, count_text, load_theme,
+    DEFAULT_EMOJI, DEFAULT_ICON_VALUES, ICON_CATEGORIES, ICON_NAMES, THEME_DB_PATH, ThemeValues, count_text, load_theme,
     menu_timeout, parse_color, resolve_emoji_input, theme
 )
 
@@ -19,6 +21,9 @@ COLORS = {  # column: (name, default, what it's used for)
     "emColorString3": ("Success", "#2ECC71", "Finished work"),
     "emColorString4": ("Warnings", "#F1C40F", "Warnings and work in progress"),
 }
+DIVIDERS = {1: ("Upper", "upperDivider"), 3: ("Middle", "middleDivider"), 2: ("Lower", "lowerDivider")}
+DEFAULT_DIVIDER = {"Start": "━", "Pattern": "━", "End": "━", "Length": 20, "CodeBlock": 0}
+DIVIDER_COLUMNS = {f"divider{part}{number}": default for number in DIVIDERS for part, default in DEFAULT_DIVIDER.items()}
 COLOR_PRESETS = {
     "Blue": "#3498DB", "Red": "#E74C3C", "Green": "#2ECC71", "Gold": "#F1C40F", "Purple": "#9B59B6",
     "Pink": "#E91E63", "Teal": "#1ABC9C", "Orange": "#FF5722", "Gray": "#607D8B", "White": "#FFFFFF",
@@ -33,8 +38,8 @@ SAMPLE_LENGTH = 260    # of a category's icons in the overview; custom emojis ar
 
 
 def save_values(theme_name: str, values: dict):
-    """Saves columns of a theme and shows the change in the bot. Only icons and colors can be saved."""
-    assert set(values) <= {*ICON_NAMES, *COLORS}, "unknown theme column"
+    """Saves columns of a theme and shows the change in the bot. Only icons, colors and dividers can be saved."""
+    assert set(values) <= {*ICON_NAMES, *COLORS, *DIVIDER_COLUMNS}, "unknown theme column"
     with sqlite3.connect(THEME_DB_PATH) as conn:
         conn.execute(f"UPDATE pimpsettings SET {', '.join(f'{column}=?' for column in values)} WHERE themeName=?",
                      (*values.values(), theme_name))
@@ -64,7 +69,7 @@ def color_number(hex_color: str) -> int:
 
 
 class ThemeEditorView(ui_v2.MenuLayout):
-    """One theme: its icons by category and its colors."""
+    """One theme: its icons by category, its colors and its dividers."""
 
     def __init__(self, cog, original_user_id: int, guild_id: int, theme_name: str, *, read_only: bool = False,
                  notice: str = ""):
@@ -93,7 +98,8 @@ class ThemeEditorView(ui_v2.MenuLayout):
         if not self.read_only:
             blocks += [ui_v2.select("Pick icons to change", categories, self._on_category),
                        ui_v2.separator(),
-                       ui_v2.open_row(theme.paletteIcon, "Colors", colors, self._colors)]
+                       ui_v2.open_row(theme.paletteIcon, "Colors", colors, self._colors),
+                       ui_v2.open_row(theme.editListIcon, "Dividers", "The lines in the bot's posts", self._dividers)]
         else:
             blocks += [ui_v2.separator(), ui_v2.text(f"**Colors:** {colors}")]
         buttons = [ui_v2.button("Back", self._back, emoji=theme.backIcon),
@@ -125,6 +131,9 @@ class ThemeEditorView(ui_v2.MenuLayout):
 
     async def _colors(self, interaction: discord.Interaction):
         await ColorEditorView(self).display(interaction)
+
+    async def _dividers(self, interaction: discord.Interaction):
+        await DividerEditorView(self).refresh(interaction)
 
     async def _preview(self, interaction: discord.Interaction):
         from .pimp_my_bot_preview import ThemePreviewView
@@ -304,3 +313,52 @@ class ColorModal(discord.ui.Modal, title="Another Color"):
             await ui_v2.tell(interaction, f"{theme.deniedIcon} Enter a hex code like #FF0080.")
             return
         await self.view.save(interaction, f"#{match[1].upper()}")
+
+
+class DividerEditorView(ui_v2.MenuLayout):
+    """The lines that split up the bot's own posts."""
+
+    def __init__(self, editor: ThemeEditorView):
+        super().__init__(timeout=menu_timeout())
+        self.editor = editor
+        self.original_user_id = editor.original_user_id
+
+    async def refresh(self, interaction: discord.Interaction, notice: str = ""):
+        self.data = load_theme(self.editor.theme_name)
+        shown = ThemeValues(self.data)
+        self.show(
+            ui_v2.header(theme.editListIcon, "Dividers"),
+            ui_v2.text(notice or "The lines in the bot's posts, like gift code results and startup messages."),
+            ui_v2.separator(),
+            *(ui_v2.setting_row(theme.editListIcon, name, getattr(shown, attribute),
+                                ui_v2.button("Edit", partial(self._edit, number), emoji=theme.editListIcon))
+              for number, (name, attribute) in DIVIDERS.items()),
+            ui_v2.separator(),
+            ui_v2.row(ui_v2.button("Back", self.editor.refresh, emoji=theme.backIcon),
+                      ui_v2.button("Reset Dividers", self._reset, emoji=theme.retryIcon,
+                                   style=discord.ButtonStyle.danger)))
+        await self.display(interaction)
+
+    async def _edit(self, number: int, interaction: discord.Interaction):
+        now = {part: self.data.get(f"divider{part}{number}") or default for part, default in DEFAULT_DIVIDER.items()}
+
+        async def save(clicked: discord.Interaction, start: str, pattern: str, end: str, length: str, boxed: list[str]):
+            if not length.strip().isdecimal() or not 1 <= int(length) <= 99:
+                raise ValueError("The length must be a whole number from 1 to 99.")
+            values = {"Start": start, "Pattern": pattern, "End": end, "Length": int(length), "CodeBlock": int(boxed[0])}
+            save_values(self.editor.theme_name, {f"divider{part}{number}": value for part, value in values.items()})
+            await self.refresh(clicked, f"{theme.verifiedIcon} {DIVIDERS[number][0]} divider changed.")
+
+        await interaction.response.send_modal(FieldForm(
+            f"{DIVIDERS[number][0]} Divider", save,
+            start=field("Start", now["Start"], limit=50),
+            pattern=field("Pattern", now["Pattern"], description="Repeated until the line is long enough", limit=50),
+            end=field("End", now["End"], limit=50),
+            length=field("Length (1-99)", now["Length"], limit=2),
+            boxed=discord.ui.Label(text="In a grey box", component=discord.ui.Select(options=[
+                discord.SelectOption(label=label, value=str(value), default=value == int(bool(now["CodeBlock"])))
+                for label, value in (("No", 0), ("Yes", 1))]))))
+
+    async def _reset(self, interaction: discord.Interaction):
+        save_values(self.editor.theme_name, DIVIDER_COLUMNS)
+        await self.refresh(interaction, f"{theme.verifiedIcon} Dividers reset.")

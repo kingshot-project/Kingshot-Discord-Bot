@@ -60,8 +60,8 @@ class _Message:
     async def remove_reaction(self, emoji, member):
         self.reactions.remove(emoji)
 
-    async def reply(self, content=None, view=None, **kwargs):
-        self.replies.append(content if view is None else v2_text(view))
+    async def reply(self, content=None, embed=None, **kwargs):
+        self.replies.append(content if embed is None else embed.description)
 
 
 def _id_channel_cog():

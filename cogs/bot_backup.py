@@ -241,7 +241,7 @@ class BackupOperations(commands.Cog):
             with tempfile.TemporaryDirectory() as temp_dir:
                 path = os.path.join(temp_dir, filename)
                 await asyncio.to_thread(self._write_db_zip, path, password, readme_content)
-                return filename if await self._send_backup(user_id, path, created, bool(password)) else None
+                return filename if await self._send_backup(user_id, path, created, backup_type, bool(password)) else None
 
         except Exception as e:
             logger.error(f"Backup creation error: {e}")
@@ -249,26 +249,34 @@ class BackupOperations(commands.Cog):
             traceback.print_exc()
             return None
 
-    async def _send_backup(self, user_id: str, path: str, created: datetime.datetime, has_password: bool) -> bool:
+    async def _send_backup(self, user_id: str, path: str, created: datetime.datetime, backup_type: str,
+                           has_password: bool) -> bool:
         """Sends a backup by DM. False when it's too large or the user can't be reached."""
         file_size = os.path.getsize(path)
         if file_size > MAX_DM_MB * 1024 * 1024:
             logger.error(f"Backup is too large for a DM: {file_size / 1024 / 1024:.1f} MB, Discord allows {MAX_DM_MB} MB")
             return False
         filename = os.path.basename(path)
-        details = [
-            f"**Made:** {created.strftime('%Y-%m-%d %H:%M:%S')}",
-            f"**Size:** {file_size / 1024 / 1024:.2f} MB",
-            "Open it with your backup password." if has_password
-            else f"{theme.warnIcon} It has no password, so keep it somewhere safe.",
-        ]
+        embed = discord.Embed(
+            title=f"{theme.saveIcon} Database Backup",
+            description=(
+                f"**Backup Details**\n"
+                f"{theme.upperDivider}\n"
+                f"{theme.calendarIcon} **Created:** {created.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"{theme.documentIcon} **Type:** {backup_type}\n"
+                f"{theme.shieldIcon} **Password Protected:** {'Yes' if has_password else 'No'}\n"
+                f"{theme.chartIcon} **File Size:** {file_size / 1024 / 1024:.2f} MB\n"
+                f"{theme.lowerDivider}\n\n"
+                f"{theme.warnIcon} **Important:**\n"
+                f"• {'Use your backup password to open this file' if has_password else 'This file is not password protected'}\n"
+                f"• Store this file in a secure location\n"
+                f"• This backup expires in 30 days from Discord"
+            ),
+            color=theme.emColor3)
         try:
             user = await self.bot.fetch_user(int(user_id))
             dm_channel = user.dm_channel or await user.create_dm()
-            await dm_channel.send(
-                view=ui_v2.post(f"{theme.saveIcon} Database Backup", "\n".join(details),
-                                discord.ui.File(f"attachment://{filename}"), color=theme.emColor3),
-                file=discord.File(path, filename=filename))
+            await dm_channel.send(embed=embed, file=discord.File(path, filename=filename))
             return True
         except Exception as e:
             logger.error(f"Error sending backup via DM: {e}")

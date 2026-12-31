@@ -39,6 +39,23 @@ def listing(lines: list[str], more: str = "more", limit: int = 3000) -> discord.
     return discord.ui.TextDisplay("\n".join(kept))
 
 
+def embed_blocks(embed: discord.Embed) -> list[discord.ui.Item]:
+    """An embed's texts and picture as v2 blocks, for screens that show one next to v2 parts."""
+    parts = [embed.title and f"### {embed.title}", embed.description]
+    before = None
+    for field in embed.fields:
+        if field.inline and "\n" not in field.value:
+            line = f"**{field.name}:** {field.value}"
+            parts[-1:] = [f"{parts[-1]}\n{line}"] if before else [parts[-1], line]
+        else:
+            parts.append(f"**{field.name}**\n{field.value}")
+        before = field.inline
+    blocks = [text(part.strip()) for part in parts if part and part.strip()]
+    if embed.image.url:
+        blocks.append(image(embed.image.url.removeprefix("attachment://")))
+    return blocks + ([note(embed.footer.text)] if embed.footer.text else [])
+
+
 def image(filename: str) -> discord.ui.MediaGallery:
     """A picture sent along with the message."""
     return discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{filename}"))
@@ -141,6 +158,25 @@ class MenuLayout(discord.ui.LayoutView):
             await interaction.response.edit_message(**changes)
 
 
+class Buttons(discord.ui.View):
+    """The rows of buttons and dropdowns under an embed."""
+
+    def __init__(self, *rows: discord.ui.ActionRow, timeout: float | None = None):
+        super().__init__(timeout=timeout)
+        self.set_rows(*rows)
+
+    def set_rows(self, *rows: discord.ui.ActionRow):
+        self.clear_items()
+        for number, each in enumerate(rows):
+            for item in list(each.children):
+                each.remove_item(item)
+                item.row = number
+                self.add_item(item)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
+        await report_failed_click(interaction, type(self).__name__, error)
+
+
 class GlobalAdminLayout(MenuLayout):
     """A menu that re-checks Global Admin on every click, since rights can change while it's open."""
     denial_text = ""
@@ -154,6 +190,11 @@ def page(*blocks: discord.ui.Item, color=None) -> MenuLayout:
     layout = MenuLayout(timeout=None)
     layout.show(*blocks, color=color)
     return layout
+
+
+def embed_page(embed: discord.Embed) -> MenuLayout:
+    """An embed for a message that is v2 already, because Discord can't turn it back."""
+    return page(*embed_blocks(embed), color=embed.colour)
 
 
 def notice(content: str, *, title: str | None = None, color=None) -> MenuLayout:
@@ -195,14 +236,29 @@ async def tell(interaction: discord.Interaction, content: str, **extra):
     await reply(content, ephemeral=True, **extra)
 
 
-async def send(target, layout: MenuLayout, **extra) -> discord.Message:
-    """Sends a finished message without pinging anyone it names."""
-    return await target.send(view=layout, allowed_mentions=NO_PINGS, **extra)
+async def send(target, post: MenuLayout | discord.Embed, **extra) -> discord.Message:
+    """Sends a message without pinging anyone it names. The bot's posts and DMs are embeds."""
+    shown = {"embed": post} if isinstance(post, discord.Embed) else {"view": post}
+    return await target.send(**shown, allowed_mentions=NO_PINGS, **extra)
 
 
-async def change(message: discord.Message, layout: MenuLayout):
-    """Replaces a sent message. Also works when an older version of the bot sent it as an embed."""
-    await message.edit(content=None, embed=None, view=layout)
+async def change(message: discord.Message, post: MenuLayout | discord.Embed, buttons: discord.ui.View | None = None):
+    """Replaces a sent message. Discord can't turn a v2 message back into an embed."""
+    if isinstance(post, discord.Embed):
+        await message.edit(content=None, embed=post, view=buttons)
+    else:
+        await message.edit(content=None, embed=None, view=post)
+
+
+async def finish(interaction: discord.Interaction, *embeds: discord.Embed, file: discord.File | None = None):
+    """Ends a v2 screen with a post that stays. It's sent anew, because the screen can't become an embed."""
+    may_post = interaction.channel is not None and interaction.app_permissions.send_messages
+    await (interaction.channel if may_post else interaction.followup).send(
+        embeds=list(embeds), files=[file] if file else [])
+    try:
+        await interaction.delete_original_response()
+    except discord.HTTPException:
+        pass
 
 
 def progress_bar(current: int, total: int) -> str:

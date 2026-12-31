@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import sqlite3
 from datetime import date, datetime, timezone
@@ -18,7 +19,6 @@ from .minister_signup import (
     alliance_name,
     alliance_names,
     amount_text,
-    answer_text,
     application_count,
     block_lines,
     block_of,
@@ -90,7 +90,9 @@ HOW_TO = {
              "Tap **My Slot** to change or withdraw.",
 }
 UNKNOWN_NAME = "Unknown"
-SLOTS_LIMIT = 3300  # what the slot lines may use of the 4000 characters in a message
+SLOTS_LIMIT = 5000  # what the slot lines may use of the 6000 characters in an embed
+FIELD_LIMIT = 1024
+SPACER = "\u200b"
 PRESIDENT_TITLE = "King"
 LOOKUP_WAIT_SECONDS = 1.5
 EXPIRED_INTERACTION = 10062
@@ -245,22 +247,18 @@ def save_typed_name(conn: sqlite3.Connection, users_conn: sqlite3.Connection, fi
     users_conn.commit()
 
 
-class DayPost(ui_v2.MenuLayout):
-    """The public post of one day: its slots, and the sign-up buttons when sign-ups are on."""
+class DayPostButtons(ui_v2.Buttons):
+    """The sign-up buttons of a day's public post. There are none while sign-ups are off."""
 
-    def __init__(self, cog, appointment_type: str, mode: str, closed: bool, blocks=()):
-        super().__init__(timeout=None)
+    def __init__(self, cog, appointment_type: str, mode: str, closed: bool):
         self.cog = cog
         self.appointment_type = appointment_type
-        self.show(*blocks, *([ui_v2.separator(), self.signup_buttons(mode, closed)] if mode in SIGNUP_MODES else ()))
-
-    def signup_buttons(self, mode: str, closed: bool) -> discord.ui.ActionRow:
-        signup = ui_v2.button(CLOSED_LABEL if closed else SIGNUP_LABELS[mode], self.signup_clicked,
+        signup = ui_v2.button(CLOSED_LABEL if closed else SIGNUP_LABELS.get(mode), self.signup_clicked,
                               emoji=theme.calendarIcon, style=discord.ButtonStyle.success, disabled=closed)
         my_slot = ui_v2.button("My Slot", self.myslot_clicked, emoji=theme.userIcon)
-        signup.custom_id = f"minister:signup:{DAY_CODES[self.appointment_type]}"
-        my_slot.custom_id = f"minister:myslot:{DAY_CODES[self.appointment_type]}"
-        return ui_v2.row(signup, my_slot)
+        signup.custom_id = f"minister:signup:{DAY_CODES[appointment_type]}"
+        my_slot.custom_id = f"minister:myslot:{DAY_CODES[appointment_type]}"
+        super().__init__(*([ui_v2.row(signup, my_slot)] if mode in SIGNUP_MODES else []))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await in_server(interaction)
@@ -279,12 +277,12 @@ def is_private(interaction: discord.Interaction) -> bool:
     return interaction.message is not None and interaction.message.flags.ephemeral
 
 
-async def show_privately(interaction: discord.Interaction, layout: ui_v2.MenuLayout, in_place: bool):
+async def show_privately(interaction: discord.Interaction, in_place: bool, **shown):
     try:
         if in_place:
-            await layout.display(interaction)
+            await interaction.response.edit_message(**{"view": None, **shown})
         else:
-            await interaction.response.send_message(view=layout, ephemeral=True)
+            await interaction.response.send_message(**shown, ephemeral=True)
     except discord.NotFound as e:
         # A late reply must not stop the caller from refreshing the day post and logging the change.
         if e.code != EXPIRED_INTERACTION:
@@ -293,10 +291,10 @@ async def show_privately(interaction: discord.Interaction, layout: ui_v2.MenuLay
 
 
 async def reply_privately(interaction: discord.Interaction, title: str, text: str, *rows: discord.ui.ActionRow):
-    """A private screen for one player: a title, a text and what they can press."""
-    layout = ui_v2.MenuLayout(timeout=menu_timeout() if rows else None)
-    layout.show(ui_v2.text(f"## {title}"), ui_v2.text(text), *([ui_v2.separator(), *rows] if rows else ()))
-    await show_privately(interaction, layout, is_private(interaction))
+    """A private message for one player: a title, a text and what they can press."""
+    buttons = {"view": ui_v2.Buttons(*rows, timeout=menu_timeout())} if rows else {}
+    await show_privately(interaction, is_private(interaction), **buttons,
+                         embed=discord.Embed(title=title, description=text, color=theme.emColor1))
 
 
 def retry_row(label: str, action) -> discord.ui.ActionRow:
@@ -335,7 +333,7 @@ def block_select(blocks: list[list[str]], chosen: int | None, count_label, on_pi
 
     async def picked(interaction: discord.Interaction):
         await on_pick(interaction, int(interaction.data["values"][0]))
-    return ui_v2.select("Pick six hours of the day", options, picked)
+    return ui_v2.select("Pick a six-hour block…", options, picked)
 
 
 def time_rows(free: list[str], time: str | None, on_pick, usual: str | None = None) -> list[discord.ui.ActionRow]:
@@ -351,7 +349,7 @@ def time_rows(free: list[str], time: str | None, on_pick, usual: str | None = No
         await on_pick(interaction, interaction.data["values"][0])
     rows = [block_select(blocks, block, lambda times: f"{len(times)} free", block_picked)]
     if time:
-        rows.append(ui_v2.select("Pick a free time", [
+        rows.append(ui_v2.select("Pick a free time…", [
             discord.SelectOption(label=f"{slot} UTC", value=slot, default=slot == time) for slot in blocks[block]],
             time_picked))
     return rows
@@ -509,6 +507,16 @@ class IdentityFlow:
             await self.refresh(days)
 
 
+def pack_block_fields(title: str, text: str) -> list[tuple[str, str]]:
+    """A part of the day as embed fields, a second one when it doesn't fit."""
+    texts = [""]
+    for line in text.split("\n"):
+        if texts[-1] and len(texts[-1]) + len(line) + 1 > FIELD_LIMIT:
+            texts.append("")
+        texts[-1] += f"\n{line}" if texts[-1] else line
+    return [(f"{title} (continued)" if index else title, part or SPACER) for index, part in enumerate(texts)]
+
+
 class MinisterPost(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -521,9 +529,9 @@ class MinisterPost(commands.Cog):
 
     async def cog_load(self):
         for day in DAYS:
-            self.bot.add_view(DayPost(self, day, ROUTING_MODE, False))
+            self.bot.add_view(DayPostButtons(self, day, ROUTING_MODE, False))
             for message_id in reference_ids(self.svs_conn, day):
-                self.bot.add_view(DayPost(self, day, ROUTING_MODE, False), message_id=message_id)
+                self.bot.add_view(DayPostButtons(self, day, ROUTING_MODE, False), message_id=message_id)
         self.startup_refresh = asyncio.create_task(self.refresh_when_ready())
 
     async def cog_unload(self):
@@ -624,18 +632,20 @@ class MinisterPost(commands.Cog):
                 break
         return texts
 
-    def day_post(self, guild_id: int, appointment_type: str, state: DayState | None = None) -> DayPost:
+    def day_embed(self, guild_id: int, appointment_type: str, state: DayState | None = None) -> discord.Embed:
         state = state or self.day_state(guild_id, appointment_type)
         slots = self.day_slots(guild_id)
         booked = self.booked_slots(guild_id, appointment_type)
         taken = sum(1 for slot in slots if slot in booked)
         day = day_date(self.svs_conn, guild_id, appointment_type, state.battle_saturday)
-        blocks = [ui_v2.text(f"## {self.day_title(guild_id, appointment_type, state.battle_saturday)}"),
-                  ui_v2.text(self.day_description(guild_id, appointment_type, state, taken, len(slots))),
-                  ui_v2.separator()]
-        blocks += [ui_v2.text(f"**{title}**\n{text}") for title, text in
-                   zip(BLOCK_TITLES, self.slot_texts(guild_id, appointment_type, booked, day)) if text]
-        return DayPost(self, appointment_type, state.mode, state.closed, blocks)
+        embed = discord.Embed(
+            title=self.day_title(guild_id, appointment_type, state.battle_saturday),
+            description=self.day_description(guild_id, appointment_type, state, taken, len(slots)),
+            color=theme.emColor1)
+        for title, text in zip(BLOCK_TITLES, self.slot_texts(guild_id, appointment_type, booked, day)):
+            for name, value in pack_block_fields(title, text):
+                embed.add_field(name=name, value=value, inline=False)
+        return embed
 
     async def find_channel(self, channel_id: int):
         channel = self.bot.get_channel(channel_id)
@@ -656,17 +666,27 @@ class MinisterPost(commands.Cog):
         return channel
 
     async def publish_day_post(self, guild_id: int, appointment_type: str, channel) -> None:
-        layout = self.day_post(guild_id, appointment_type)
+        state = self.day_state(guild_id, appointment_type)
+        embed = self.day_embed(guild_id, appointment_type, state)
+        buttons = DayPostButtons(self, appointment_type, state.mode, state.closed)
         message_id = self.reference(guild_id, appointment_type)
         if message_id is not None:
             try:
                 await channel.get_partial_message(message_id).edit(
-                    content=None, embed=None, view=layout, allowed_mentions=ui_v2.NO_PINGS)
+                    content=None, embed=embed, view=buttons, allowed_mentions=ui_v2.NO_PINGS)
                 return
             except discord.NotFound:
                 logger.info(f"Minister post: the {appointment_type} post was deleted, posting it again")
-        message = await ui_v2.send(channel, layout)
+                message_id = None
+            except discord.HTTPException as e:
+                if e.status != 400:
+                    raise
+                logger.info(f"Minister post: the {appointment_type} post can't show an embed, posting it again")
+        message = await ui_v2.send(channel, embed, view=buttons)
         self.store_reference(guild_id, appointment_type, message.id)
+        if message_id is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await channel.get_partial_message(message_id).delete()
 
     async def refresh_day_post(self, guild_id: int, appointment_type: str) -> bool:
         try:
@@ -789,7 +809,8 @@ class MinisterPost(commands.Cog):
                                 style=discord.ButtonStyle.success, disabled=time is None),
                    tag_button(self, fid, tag_saved)]
         if with_back:
-            buttons.insert(0, ui_v2.button("Back", back_clicked, emoji=theme.backIcon))
+            buttons.append(ui_v2.button("Back", back_clicked, emoji=theme.backIcon,
+                                        style=discord.ButtonStyle.primary))
         await reply_privately(interaction, title, text, *time_rows(free, time, time_picked, usual), ui_v2.row(*buttons))
 
     async def show_booking(self, interaction: discord.Interaction, appointment_type: str, fid: int, time: str,
@@ -804,9 +825,8 @@ class MinisterPost(commands.Cog):
             await self.show_slot_of(inter, appointment_type, fid, tag_notice)
         rows = [ui_v2.row(
             ui_v2.button("Change Time", change_clicked, emoji=theme.timeIcon, style=discord.ButtonStyle.primary),
-            tag_button(self, fid, tag_saved),
-            ui_v2.button("Cancel My Slot", cancel_clicked, emoji=theme.trashIcon,
-                         style=discord.ButtonStyle.danger))] if editable else []
+            ui_v2.button("Cancel My Slot", cancel_clicked, emoji=theme.trashIcon, style=discord.ButtonStyle.danger),
+            tag_button(self, fid, tag_saved))] if editable else []
         text = REGISTERED.format(day=appointment_type, time=time)
         await reply_privately(interaction, day_name(appointment_type),
                               with_notice(notice, text), *rows)
@@ -899,7 +919,7 @@ class MinisterPost(commands.Cog):
         for field in get_fields(self.svs_conn, guild_id, appointment_type):
             value = application["values"].get(field["label"])
             if value is not None:
-                lines.append(f"**{escape_markdown(field['label'])}:** {answer_text(field['label'], value)}")
+                lines.append(f"**{escape_markdown(field['label'])}:** {field_text(field['label'], value)}")
         if POINTS_LABEL in application["values"]:
             lines.append(f"**{POINTS_LABEL}:** {amount_text(application['values'][POINTS_LABEL])}")
         time = booked_time(self.svs_conn, guild_id, fid, appointment_type)
@@ -920,9 +940,8 @@ class MinisterPost(commands.Cog):
             await self.show_application(inter, appointment_type, fid, editable=True, notice=tag_notice)
         rows = [ui_v2.row(
             ui_v2.button("Edit Application", edit_clicked, emoji=theme.editListIcon, style=discord.ButtonStyle.primary),
-            tag_button(self, fid, tag_saved),
-            ui_v2.button("Withdraw", withdraw_clicked, emoji=theme.trashIcon,
-                         style=discord.ButtonStyle.danger))] if editable else []
+            ui_v2.button("Withdraw", withdraw_clicked, emoji=theme.trashIcon, style=discord.ButtonStyle.danger),
+            tag_button(self, fid, tag_saved))] if editable else []
         await reply_privately(interaction, day_name(appointment_type),
                               with_notice(notice, text), *rows)
 
@@ -1003,9 +1022,9 @@ class MinisterPost(commands.Cog):
         lines = [self.log_line(fid), with_old_value(f"Online {window}", window, old_window)]
         for label, value in application["values"].items():
             old_value = before and before["values"].get(label)
-            amount = answer_text(label, value)
+            amount = field_text(label, value)
             lines.append(with_old_value(f"{escape_markdown(label)}: {amount}", amount,
-                                        None if old_value is None else answer_text(label, old_value)))
+                                        None if old_value is None else field_text(label, old_value)))
         return "\n".join(lines)
 
     async def log_application(self, guild_id: int, user, appointment_type: str, fid: int, action: str,
@@ -1016,7 +1035,7 @@ class MinisterPost(commands.Cog):
         await self.send_log(guild_id, title.format(day=appointment_type), text, user, verb, color, fid)
 
     async def send_log(self, guild_id: int, title: str, text: str, user=None, verb: str | None = None,
-                       color: str = "emColor1", fid: int | None = None):
+                       color: str | discord.Color = "emColor1", fid: int | None = None):
         """Posts a change in the minister log channel, with who made it and the player's picture."""
         channel_id = self.reference(guild_id, LOG_CONTEXT)
         if channel_id is None:
@@ -1025,11 +1044,15 @@ class MinisterPost(commands.Cog):
         if channel is None:
             logger.warning(f"Minister post: the minister log channel {channel_id} can't be found, nothing was logged")
             return
-        body = f"## {title}\n{text}" + (f"\n-# {verb} {escape_markdown(user.display_name)}" if user else "")
-        avatar = await log_avatar_url(fid) if fid is not None else None
-        block = discord.ui.Section(body, accessory=discord.ui.Thumbnail(avatar)) if avatar else ui_v2.text(body)
+        embed = discord.Embed(title=title, description=text,
+                              color=getattr(theme, color) if isinstance(color, str) else color)
+        if fid is not None:
+            embed.set_thumbnail(url=await log_avatar_url(fid))
+        if user is not None:
+            avatar = getattr(user, "display_avatar", None)
+            embed.set_author(name=f"{verb} {user.display_name}", icon_url=getattr(avatar, "url", None))
         try:
-            await ui_v2.send(channel, ui_v2.page(block, color=getattr(theme, color)))
+            await ui_v2.send(channel, embed)
         except discord.HTTPException as e:
             logger.warning(f"Minister post: could not post to the minister log channel: {e}")
 

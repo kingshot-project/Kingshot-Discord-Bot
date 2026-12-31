@@ -94,7 +94,7 @@ def test_defaults_show_the_alliance_in_brackets_and_a_plain_name(cog):
     _book(cog, 1, DAY, "06:15", 5)
     before = _appointments(cog.svs_conn)
 
-    text = v2_text(cog.day_post(GUILD, DAY))
+    text = v2_text(cog.day_embed(GUILD, DAY))
 
     assert _slot(text, "06:15") == f"`06:15` [TestAlli] {_ltr('Alice')}"
     assert _list_line(cog, "06:15") == f"`06:15` - [TestAlli] {_ltr('Alice')} - 1"
@@ -123,7 +123,7 @@ def test_global_admin_hides_the_alliance_codes_the_name_and_refreshes(cog):
     assert spy.calls == [(GUILD, signup.DAYS), (GUILD, signup.DAYS), (GUILD, signup.DAYS)]
     assert _appointments(cog.svs_conn) == before
 
-    text = v2_text(cog.day_post(GUILD, DAY))
+    text = v2_text(cog.day_embed(GUILD, DAY))
     assert _slot(text, "06:15") == f"`06:15` {_ltr('`Alice`')}"
     assert _list_line(cog, "06:15") == f"`06:15` - {_ltr('`Alice`')} - 1"
     assert _appointments(cog.svs_conn) == before
@@ -136,7 +136,7 @@ def test_backtick_name_in_code_stays_on_one_line(cog):
     before = _appointments(cog.svs_conn)
     signup.set_setting(cog.svs_conn, GUILD, signup.LIST_CODE_NAME, "1")
 
-    lines = v2_text(cog.day_post(GUILD, DAY)).splitlines()
+    lines = v2_text(cog.day_embed(GUILD, DAY)).splitlines()
 
     assert [line for line in lines if "Ann`e" in line] == [
         f"`06:15` [TestAlli] {_ltr('``Ann`e``')}"
@@ -155,12 +155,12 @@ def test_line_break_becomes_a_space(cog):
     _rename(cog, 1, "Ann\ne")
     before = _appointments(cog.svs_conn)
 
-    plain = v2_text(cog.day_post(GUILD, DAY))
+    plain = v2_text(cog.day_embed(GUILD, DAY))
     assert _slot(plain, "06:15") == f"`06:15` [TestAlli] {_ltr('Ann e')}"
     assert _style_rows(cog.svs_conn) == []
 
     signup.set_setting(cog.svs_conn, GUILD, signup.LIST_CODE_NAME, "1")
-    coded = v2_text(cog.day_post(GUILD, DAY))
+    coded = v2_text(cog.day_embed(GUILD, DAY))
     assert _slot(coded, "06:15") == f"`06:15` [TestAlli] {_ltr('`Ann e`')}"
     assert _slot(coded, "06:45") == f"`06:45` [TestAlli] {_ltr('`Bob`')}"
     assert _appointments(cog.svs_conn) == before
@@ -171,7 +171,7 @@ def test_alliance_in_code_wraps_the_label(cog):
     before = _appointments(cog.svs_conn)
     signup.set_setting(cog.svs_conn, GUILD, signup.LIST_CODE_ALLIANCE, "1")
 
-    text = v2_text(cog.day_post(GUILD, DAY))
+    text = v2_text(cog.day_embed(GUILD, DAY))
 
     assert _slot(text, "06:15") == f"`06:15` [`TestAlli`] {_ltr('Alice')}"
     assert _list_line(cog, "06:15") == f"`06:15` - [`TestAlli`] {_ltr('Alice')} - 1"

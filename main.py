@@ -3,6 +3,7 @@ import sys
 import os
 import shutil
 import stat
+from importlib.util import find_spec
 
 # Cap glibc malloc arenas before anything allocates: glibc keeps a per-thread
 # arena and never frees it, so OCR across many to_thread workers grows RSS until
@@ -537,6 +538,16 @@ def install_onnxruntime_stable(version_spec="onnxruntime>=1.18.1"):
         cmd.append("--break-system-packages")
     subprocess.check_call(cmd, timeout=1200, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_pip_env())
 
+# Packages whose import name isn't their requirements.txt name
+IMPORT_NAMES = {
+    "discord.py": "discord",
+    "aiohttp-socks": "aiohttp_socks",
+    "python-dotenv": "dotenv",
+    "python-bidi": "bidi",
+    "arabic-reshaper": "arabic_reshaper",
+    "pillow": "PIL",
+}
+
 def check_and_install_requirements():
     """Check each requirement and install missing ones."""
     if not os.path.exists("requirements.txt"):
@@ -552,34 +563,11 @@ def check_and_install_requirements():
     for requirement in requirements:
         package_name = requirement.split("==")[0].split(">=")[0].split("<=")[0].split("~=")[0].split("!=")[0]
         
-        try:
-            if package_name == "discord.py":
-                import discord
-            elif package_name == "aiohttp-socks":
-                import aiohttp_socks
-            elif package_name == "python-dotenv":
-                import dotenv
-            elif package_name == "python-bidi":
-                import bidi
-            elif package_name == "arabic-reshaper":
-                import arabic_reshaper
-            elif package_name.lower() == "pillow":
-                import PIL
-            elif package_name.lower() == "numpy":
-                import numpy
-            elif package_name.lower() == "onnxruntime":
-                _import_onnxruntime_quietly()
-                # Check if we need to switch versions based on Python version
-                if sys.version_info >= (3, 14) and not is_onnxruntime_nightly():
-                    # Has stable but needs nightly - mark for reinstall
-                    raise ImportError("Need nightly for Python 3.14+")
-                elif sys.version_info < (3, 14) and is_onnxruntime_nightly():
-                    # Has nightly but can use stable - mark for reinstall
-                    raise ImportError("Should use stable for Python <3.14")
-            else:
-                __import__(package_name)
-                        
-        except ImportError:
+        # Not imported: Windows locks a loaded package's files, so an update couldn't replace them.
+        if find_spec(IMPORT_NAMES.get(package_name.lower(), package_name)) is None:
+            missing_packages.append(requirement)
+        # Python 3.14+ needs the nightly build, older versions the stable one
+        elif package_name.lower() == "onnxruntime" and is_onnxruntime_nightly() != (sys.version_info >= (3, 14)):
             missing_packages.append(requirement)
 
     if missing_packages: # Install missing packages
@@ -924,7 +912,7 @@ if __name__ == "__main__":
 
             # Check current version
             if repair_mode:
-                print(f"  Repair mode: Forcing reinstall from {latest_tag}")
+                startup.phase_ok(f"Repairing with {latest_tag} (via {source_name})")
                 current_version = "repair-mode"  # Force update in repair mode
             elif os.path.exists("version"):
                 with open("version", "r") as f:
@@ -938,7 +926,6 @@ if __name__ == "__main__":
 
             if (current_version != latest_tag and is_upgrade) or repair_mode:
                 if repair_mode:
-                    print(f"  Repairing installation using: {latest_tag} (from {source_name})")
                     print("  This will overwrite existing files and restore any missing components.")
                 else:
                     startup.update_available(latest_tag, source_name)

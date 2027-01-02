@@ -16,7 +16,7 @@ from .alliance import KINGDOM_CHECK_UNAVAILABLE
 from .alliance_api_sync import TROOP_COLUMNS, TROOPS
 from .alliance_member_edit import BulkMemberEditModal, MemberEditModal, build_prefill, is_placeholder_name
 from .alliance_member_operations import (
-    import_member_file, parse_member_ids, post_member_action, state_skip_line, transfer_members,
+    ids_to_select, import_member_file, post_member_action, state_skip_line, transfer_members,
 )
 from .alliance_menu import AllianceLayout, alliance_options, may_manage
 from .db_helpers import alliance_name_of
@@ -136,7 +136,7 @@ class SelectIdsModal(discord.ui.Modal):
         self.add_item(self.ids)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await self.on_ids(interaction, parse_member_ids(self.ids.value))
+        await self.on_ids(interaction, ids_to_select(self.ids.value))
 
 
 class AddMembersModal(discord.ui.Modal, title="Add Members"):

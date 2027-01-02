@@ -277,6 +277,13 @@ def parse_member_ids(ids: str) -> list[str]:
     return list(dict.fromkeys(ids_list))
 
 
+def ids_to_select(text: str) -> list[str]:
+    """IDs entered in Select IDs: every number, or the ID column of a pasted member list."""
+    if re.search(r"[^\W\d]", text):
+        return parse_member_ids(text)
+    return list(dict.fromkeys(re.findall(r"\d+", text)))
+
+
 class _MemberAddProgress:
     # Drops the target message after MAX_FAILS edits fail in a row so callers
     # can fall through to a DM once the ephemeral interaction's 15-min webhook

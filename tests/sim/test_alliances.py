@@ -274,7 +274,7 @@ async def test_filter_sort_and_unnamed(sim):
 async def test_select_ids_reports_unknown_ones(sim):
     page = await manage_members(sim)
     page = await _ok(sim.submit_modal(await sim.click(page, "Select IDs"),
-                                      {"IDs, separated by commas or lines": "10001, 10002, 999"}))
+                                      {"IDs, separated by commas or lines": "10001, 10002\n999"}))
     assert "2 members selected" in text(page) and "Not in this alliance: `999`" in text(page)
 
 

@@ -67,3 +67,10 @@ def test_member_add_duplicate_insert_releases_lock(users_db):
 ])
 def test_parse_member_ids_drops_duplicates_keeping_order(raw, expected):
     assert amo.parse_member_ids(raw) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "111, 222,333", "111,222\n333", "111 222\n333\n111", "id,name\n111,a\n222,b 5\n333,c", "111,Ann,30\n222,Bo,30\n333,Cy,30",
+])
+def test_select_ids_takes_every_id(text):
+    assert amo.ids_to_select(text) == ["111", "222", "333"]

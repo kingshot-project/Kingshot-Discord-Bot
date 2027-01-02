@@ -97,21 +97,30 @@ def header(version, python_version, flags=None):
     print()
 
 
-_last_phase_len = 0
+_last_phase_len = 0  # length of the unfinished ⏳ line, 0 when there is none
+
+
+def _finish_phase(line):
+    """Print the result in place of the unfinished ⏳ line."""
+    global _last_phase_len
+    if _IS_TTY:
+        # Pad enough to clear a longer line.
+        line = "\r" + line + " " * max(10, _last_phase_len - len(line))
+    print(line, flush=True)
+    _last_phase_len = 0
+
+
+def _new_line():
+    """Leave an unfinished ⏳ line as it is, so the next message starts on its own line."""
+    global _last_phase_len
+    if _last_phase_len:
+        print()
+        _last_phase_len = 0
 
 
 def phase_ok(message):
     """Display a successful phase completion."""
-    global _last_phase_len
-    if _IS_TTY:
-        # Overwrite the in-progress line, padding enough to clear a longer one.
-        line = f"  {_OK} {message}"
-        pad = max(10, _last_phase_len - len(line))
-        sys.stdout.write("\r" + line + " " * pad + "\n")
-        sys.stdout.flush()
-        _last_phase_len = 0
-    else:
-        print(f"  {_OK} {message}")
+    _finish_phase(f"  {_OK} {message}")
 
 
 def phase_start(message):
@@ -126,7 +135,7 @@ def phase_start(message):
 
 def phase_fail(message, details=None, fix=None):
     """Display a failed phase with optional details and fix suggestion."""
-    print(f"  {_FAIL} {message}")
+    _finish_phase(f"  {_FAIL} {message}")
     for detail in details or ():
         print(f"{_SUB}{detail}")
     if fix:
@@ -135,6 +144,7 @@ def phase_fail(message, details=None, fix=None):
 
 def error_box(title, message, fix=None):
     """Display a fatal error."""
+    _new_line()
     print(f"\n  {_FAIL} {title}")
     for line in message.split('\n'):
         print(f"      {line}")
@@ -186,16 +196,18 @@ def api_status(name, status, detail=None):
     symbol = _OK if is_ok else _FAIL
     verb = "Connected to" if is_ok else "Could not reach"
     detail_str = f" ({detail})" if detail else ""
-    print(f"  {symbol} {verb} {name}{detail_str}")
+    _finish_phase(f"  {symbol} {verb} {name}{detail_str}")
 
 
 def info(message):
     """Display an informational line (no status symbol)."""
+    _new_line()
     print(f"\n  {_icon('chatIcon', '💬')} {message}")
 
 
 def warn(message):
     """Display a warning line."""
+    _new_line()
     print(f"  {_icon('warnIcon', '⚠️')} {message}")
 
 

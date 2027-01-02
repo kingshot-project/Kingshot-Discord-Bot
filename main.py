@@ -6,6 +6,7 @@ import stat
 import time
 import contextlib
 import filecmp
+from importlib.util import find_spec
 
 # Cap glibc malloc arenas before anything allocates: glibc keeps a per-thread
 # arena and never frees it, so OCR across many to_thread workers grows RSS until
@@ -379,9 +380,8 @@ def check_and_install_requirements():
     missing_packages = []
     for requirement in _read_requirements("requirements.txt"):
         package_name = _requirement_name(requirement)
-        try:
-            __import__(IMPORT_NAMES.get(package_name.lower(), package_name))
-        except ImportError:
+        # Not imported: Windows locks a loaded package's files, so an update couldn't replace them.
+        if find_spec(IMPORT_NAMES.get(package_name.lower(), package_name)) is None:
             missing_packages.append(requirement)
 
     if missing_packages:
@@ -756,14 +756,13 @@ if __name__ == "__main__":
         source_name = release_info["source"]
 
         if repair_mode:
-            print(f"  Repair mode: Forcing reinstall from {latest_tag}")
-            print(f"  Repairing installation using: {latest_tag} (from {source_name})")
+            startup.phase_ok(f"Repairing with {latest_tag} (via {source_name})")
             print("  This will overwrite existing files and restore any missing components.")
         elif current_version == latest_tag:
             startup.up_to_date(current_version, source_name)
             return
         elif switching:
-            print(f"  Switching to {latest_tag}. The bot's data stays as it is.")
+            startup.phase_ok(f"Switching to {latest_tag} (via {source_name}). The bot's data stays as it is.")
         elif not beta_mode and not is_newer_version(latest_tag, current_version):
             # A stale source must never downgrade us.
             startup.phase_ok(f"Ignored older {source_name} release {latest_tag}; staying on {current_version}")

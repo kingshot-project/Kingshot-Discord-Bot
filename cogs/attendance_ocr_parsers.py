@@ -1476,7 +1476,7 @@ class OcrUploadSession:
             await self.render_progress()
         else:
             self.progress_message = await ui_v2.send(
-                self.channel, self.progress_embed(), view=_ProgressButtons(self))
+                self.channel, _ProgressButtons(self).below(self.progress_embed()))
         await self.add_attachments(attachments)
         self.restart_timer()
 
@@ -1520,7 +1520,7 @@ class OcrUploadSession:
             embed.add_field(name=f"{theme.warnIcon} Could not build the review",
                             value="Something went wrong assembling the review. Click **Done Uploading** "
                                   "to try again, or re-upload the screenshots.")
-            await ui_v2.change(self.progress_message, embed, _ProgressButtons(self))
+            await ui_v2.change(self.progress_message, _ProgressButtons(self).below(embed))
         except discord.HTTPException:
             pass
 
@@ -1532,10 +1532,10 @@ class OcrUploadSession:
         self.stop_timer()
         if self.progress_message:
             try:
-                await ui_v2.change(self.progress_message, discord.Embed(
+                await ui_v2.change(self.progress_message, ui_v2.embed_page(discord.Embed(
                     title=f"{theme.deniedIcon} Upload cancelled",
                     description="Session cancelled by user." if by_user else "Session timed out with no images.",
-                    color=theme.emColor2))
+                    color=theme.emColor2)))
             except Exception:
                 pass
 
@@ -1563,7 +1563,7 @@ class OcrUploadSession:
         if self.progress_message is None or self.cancelled:
             return
         try:
-            await ui_v2.change(self.progress_message, self.progress_embed(), _ProgressButtons(self))
+            await ui_v2.change(self.progress_message, _ProgressButtons(self).below(self.progress_embed()))
         except discord.NotFound:
             self.progress_message = None
 
@@ -1657,12 +1657,12 @@ class OcrUploadSession:
         if msg_id:
             try:
                 msg = await self.channel.fetch_message(msg_id)
-                await ui_v2.change(msg, embed, _ProgressButtons(self))
+                await ui_v2.change(msg, _ProgressButtons(self).below(embed))
                 self.progress_message = msg
             except discord.HTTPException:
                 pass
         if self.progress_message is None:
-            self.progress_message = await ui_v2.send(self.channel, embed, view=_ProgressButtons(self))
+            self.progress_message = await ui_v2.send(self.channel, _ProgressButtons(self).below(embed))
         self.restart_timer()
 
     def extra_progress_lines(self) -> str:
@@ -1761,11 +1761,11 @@ class _ProgressButtons(ui_v2.Buttons):
         if sess.finalized or sess.cancelled or sess.progress_message is None:
             return
         try:
-            await ui_v2.change(sess.progress_message, discord.Embed(
+            await ui_v2.change(sess.progress_message, ui_v2.embed_page(discord.Embed(
                 title=f"{theme.warnIcon} Upload session expired",
                 description="No activity for a while, so this upload was discarded. "
                             "**Upload the screenshots again** to start a new session.",
-                color=theme.emColor2))
+                color=theme.emColor2)))
         except discord.HTTPException:
             pass
         sess.cog.end_session(sess.channel.id, sess.uploader_id)

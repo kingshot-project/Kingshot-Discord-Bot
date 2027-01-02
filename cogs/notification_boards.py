@@ -26,8 +26,7 @@ class BoardPager(ui_v2.Buttons):
         super().__init__(*([ui_v2.row(*buttons)] if buttons else []))
 
     async def _turn(self, interaction: discord.Interaction, page: int):
-        embed, pager = await self.cog.board_post(self.board_id, page)
-        await interaction.response.edit_message(embed=embed, view=pager)
+        await interaction.response.edit_message(embed=None, view=await self.cog.board_post(self.board_id, page))
 
     async def _prev(self, interaction: discord.Interaction):
         await self._turn(interaction, self.page - 1)

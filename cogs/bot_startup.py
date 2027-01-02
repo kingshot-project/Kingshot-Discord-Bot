@@ -66,18 +66,22 @@ class OrphanView(ui_v2.Buttons):
             description=f"**{len(users)} users:**\n{names}",
             color=theme.emColor1)
 
+    async def _show(self, interaction: discord.Interaction, embed: discord.Embed):
+        await interaction.response.edit_message(embed=None, view=self.below(embed))
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         done = self.cog.orphan_resolution
         if done is None:
             return True
-        await interaction.response.edit_message(embed=discord.Embed(
+        self.set_rows()
+        await self._show(interaction, discord.Embed(
             title=f"{theme.verifiedIcon} Already Resolved",
             description=(
                 f"This issue was already handled by **{done['by']}**.\n\n"
                 f"**Action taken:** {done['action']}\n"
                 f"**Time:** {done['time']}"
             ),
-            color=theme.emColor3), view=None)
+            color=theme.emColor3))
         return False
 
     @staticmethod
@@ -93,14 +97,15 @@ class OrphanView(ui_v2.Buttons):
     async def _finish(self, interaction: discord.Interaction, action: str, title: str, text: str, color=None):
         self.cog.orphan_resolution = {"by": interaction.user.display_name, "action": action,
                                       "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-        await interaction.response.edit_message(embed=discord.Embed(
-            title=f"{theme.verifiedIcon} {title}", description=text, color=color or theme.emColor3), view=None)
+        self.set_rows()
+        await self._show(interaction, discord.Embed(
+            title=f"{theme.verifiedIcon} {title}", description=text, color=color or theme.emColor3))
 
     async def _back(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(embed=self.overview(), view=self)
+        await self._show(interaction, self.overview())
 
     async def _details(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(embed=self._group_page(), view=self)
+        await self._show(interaction, self._group_page())
 
     async def _next(self, interaction: discord.Interaction):
         groups = list(self.orphans)
@@ -126,18 +131,19 @@ class OrphanView(ui_v2.Buttons):
         alliances = [discord.SelectOption(label=name[:100], value=str(aid), description=f"Alliance ID: {aid}")
                      for aid, name in PermissionManager.list_alliances()]
         if not alliances:
-            await interaction.response.edit_message(embed=discord.Embed(
+            self.set_rows()
+            await self._show(interaction, discord.Embed(
                 title=f"{theme.deniedIcon} No Alliances Available",
                 description="There are no alliances to reassign users to.",
-                color=theme.emColor4), view=None)
+                color=theme.emColor4))
             return
         self.set_rows(*ui_v2.paged_select("Select target alliance...", alliances, self._reassign, page,
                                           self._pick_alliance),
                       ui_v2.row(ui_v2.button("Cancel", self._back)))
-        await interaction.response.edit_message(embed=discord.Embed(
+        await self._show(interaction, discord.Embed(
             title=f"{theme.refreshIcon} Reassign Orphaned Users",
             description=f"Select target alliance for **{_user_count(self.orphans)}** users:",
-            color=theme.emColor1), view=self)
+            color=theme.emColor1))
 
     async def _reassign(self, interaction: discord.Interaction):
         alliance_id = interaction.data["values"][0]
@@ -219,7 +225,7 @@ class BotStartup(commands.Cog):
             try:
                 user = await self.bot.fetch_user(admin_id)
                 view = OrphanView(self, orphaned)
-                await ui_v2.send(user, view.overview(), view=view)
+                await ui_v2.send(user, view.below(view.overview()))
                 logger.info(f"Notified admin {user.name} about {total_count} orphaned users")
             except Exception as e:
                 logger.error(f"Failed to notify admin {admin_id} about orphaned users: {e}")

@@ -249,11 +249,12 @@ async def test_paused_notifications_message(sim):
     menu = sys.modules["cogs.notification_menu"]
     system = sim.bot.get_cog("NotificationSystem")
     buttons = menu.PausedNotificationsNotice(system, "2026-01-01T10:00:00", sim.guild.id)
-    message = await sim.bot.get_channel(sim.channel.id).send(embed=discord.Embed(title="Paused"), view=buttons)
+    message = await sim.bot.get_channel(sim.channel.id).send(
+        view=buttons.below(discord.Embed(title="Paused")))
     denied = await sim.click(message, "Re-enable", user="member")
     assert denied.screen[1] and "Only bot admins" in denied.screen[0].content
     done = await sim.click(message, "Re-enable")
-    assert not done.raised and "Re-enabled **2** notification(s)." in done.screen[0].content
+    assert not done.raised and "Re-enabled **2** notification(s)." in text(done.screen[0])
     assert _db("SELECT COUNT(*) FROM bear_notifications WHERE is_enabled = 1 AND auto_disabled_at IS NULL") == [(2,)]
 
 

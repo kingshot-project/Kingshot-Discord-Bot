@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import logging
 import sqlite3
 from datetime import date, datetime, timezone
@@ -90,7 +89,7 @@ HOW_TO = {
              "Tap **My Slot** to change or withdraw.",
 }
 UNKNOWN_NAME = "Unknown"
-SLOTS_LIMIT = 5000  # what the slot lines may use of the 6000 characters in an embed
+SLOTS_LIMIT = 3300  # what the slot lines may use of the 4000 characters in a message
 FIELD_LIMIT = 1024
 SPACER = "\u200b"
 PRESIDENT_TITLE = "King"
@@ -277,12 +276,12 @@ def is_private(interaction: discord.Interaction) -> bool:
     return interaction.message is not None and interaction.message.flags.ephemeral
 
 
-async def show_privately(interaction: discord.Interaction, in_place: bool, **shown):
+async def show_privately(interaction: discord.Interaction, in_place: bool, view: ui_v2.MenuLayout):
     try:
         if in_place:
-            await interaction.response.edit_message(**{"view": None, **shown})
+            await interaction.response.edit_message(content=None, embed=None, view=view)
         else:
-            await interaction.response.send_message(**shown, ephemeral=True)
+            await interaction.response.send_message(view=view, ephemeral=True)
     except discord.NotFound as e:
         # A late reply must not stop the caller from refreshing the day post and logging the change.
         if e.code != EXPIRED_INTERACTION:
@@ -292,9 +291,8 @@ async def show_privately(interaction: discord.Interaction, in_place: bool, **sho
 
 async def reply_privately(interaction: discord.Interaction, title: str, text: str, *rows: discord.ui.ActionRow):
     """A private message for one player: a title, a text and what they can press."""
-    buttons = {"view": ui_v2.Buttons(*rows, timeout=menu_timeout())} if rows else {}
-    await show_privately(interaction, is_private(interaction), **buttons,
-                         embed=discord.Embed(title=title, description=text, color=theme.emColor1))
+    await show_privately(interaction, is_private(interaction), ui_v2.Buttons(*rows, timeout=menu_timeout()).below(
+        discord.Embed(title=title, description=text, color=theme.emColor1)))
 
 
 def retry_row(label: str, action) -> discord.ui.ActionRow:
@@ -667,26 +665,18 @@ class MinisterPost(commands.Cog):
 
     async def publish_day_post(self, guild_id: int, appointment_type: str, channel) -> None:
         state = self.day_state(guild_id, appointment_type)
-        embed = self.day_embed(guild_id, appointment_type, state)
-        buttons = DayPostButtons(self, appointment_type, state.mode, state.closed)
+        post = DayPostButtons(self, appointment_type, state.mode, state.closed).below(
+            self.day_embed(guild_id, appointment_type, state))
         message_id = self.reference(guild_id, appointment_type)
         if message_id is not None:
             try:
                 await channel.get_partial_message(message_id).edit(
-                    content=None, embed=embed, view=buttons, allowed_mentions=ui_v2.NO_PINGS)
+                    content=None, embed=None, view=post, allowed_mentions=ui_v2.NO_PINGS)
                 return
             except discord.NotFound:
                 logger.info(f"Minister post: the {appointment_type} post was deleted, posting it again")
-                message_id = None
-            except discord.HTTPException as e:
-                if e.status != 400:
-                    raise
-                logger.info(f"Minister post: the {appointment_type} post can't show an embed, posting it again")
-        message = await ui_v2.send(channel, embed, view=buttons)
+        message = await ui_v2.send(channel, post)
         self.store_reference(guild_id, appointment_type, message.id)
-        if message_id is not None:
-            with contextlib.suppress(discord.HTTPException):
-                await channel.get_partial_message(message_id).delete()
 
     async def refresh_day_post(self, guild_id: int, appointment_type: str) -> bool:
         try:

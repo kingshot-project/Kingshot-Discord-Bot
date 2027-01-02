@@ -365,7 +365,7 @@ async def test_upload_session(sim, button):
     _active_sessions[(sim.channel.id, owner)] = session
     session.session_view = BearSessionView(session)
     session.progress_msg = await sim.bot.get_channel(sim.channel.id).send(
-        embed=session.progress_embed(), view=session.session_view)
+        view=session.session_view.below(session.progress_embed()))
     assert "Processing first screenshot" in text(sim.current(session.progress_msg))
 
     session.current_image_idx, session.current_image_total, session.current_lang = 1, 2, "en"

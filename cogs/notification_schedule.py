@@ -1,7 +1,6 @@
 """
 Notification scheduler. Runs background tasks that send event notifications on time.
 """
-import contextlib
 import discord
 from discord.ext import commands
 import sqlite3
@@ -300,7 +299,7 @@ class NotificationSchedule(commands.Cog):
             board_id = self.cursor.lastrowid
 
             # The page buttons need the id of the board
-            await ui_v2.change(message, *await self.board_post(board_id))
+            await ui_v2.change(message, await self.board_post(board_id))
 
             self.logger.info(f"[SCHEDULE] Board created - ID: {board_id}, Type: {board_type}, Guild: {guild_id}, "
                            f"Channel: {channel_id}, Creator: {creator_id}, Target: {target_channel_id}")
@@ -367,8 +366,7 @@ class NotificationSchedule(commands.Cog):
             if self.cursor.fetchone():
                 return (False, "That channel already has the same board.")
 
-            embed, pager = await self.board_post(board_id)
-            new_message = await ui_v2.send(new_channel, embed, view=pager)
+            new_message = await ui_v2.send(new_channel, await self.board_post(board_id))
 
             if board["auto_pin"]:
                 try:
@@ -419,14 +417,14 @@ class NotificationSchedule(commands.Cog):
         board = dict(zip((column[0] for column in self.cursor.description), row))
         return DEFAULT_SETTINGS | {name: value for name, value in board.items() if value is not None}
 
-    async def board_post(self, board_id: int, page: int = 0) -> tuple[discord.Embed, BoardPager]:
-        """One page of a saved board and its page buttons"""
+    async def board_post(self, board_id: int, page: int = 0) -> BoardPager:
+        """One page of a saved board with its page buttons"""
         board = self.get_board(board_id)
         if not board:
-            return self._error_embed("Board not found!"), BoardPager(self, board_id, 0, 1)
+            return BoardPager(self, board_id, 0, 1).below(self._error_embed("Board not found!"))
         embed, pages = self._board_embed(board["guild_id"], board["board_type"], board.get("target_channel_id"),
                                          board, page)
-        return embed, BoardPager(self, board_id, max(0, min(page, pages - 1)), pages)
+        return BoardPager(self, board_id, max(0, min(page, pages - 1)), pages).below(embed)
 
     @staticmethod
     def _error_embed(message: str) -> discord.Embed:
@@ -606,11 +604,7 @@ class NotificationSchedule(commands.Cog):
                     print(f"[ERROR] Failed to fetch message: {e}")
                     return False
 
-                embed, pager = await self.board_post(board_id)
-                if message.flags.components_v2:
-                    await self._replace_v2_message(message, board_id, embed, pager)
-                else:
-                    await ui_v2.change(message, embed, pager)
+                await ui_v2.change(message, await self.board_post(board_id))
 
                 self.cursor.execute("UPDATE notification_schedule_boards SET last_updated = ? WHERE id = ?",
                                     (datetime.now(pytz.UTC).isoformat(), board_id))
@@ -625,17 +619,6 @@ class NotificationSchedule(commands.Cog):
                 print(f"[ERROR] Failed to update board {board_id}: {e}")
                 self.conn.rollback()
                 return False
-
-    async def _replace_v2_message(self, old_message, board_id: int, embed: discord.Embed, pager: BoardPager):
-        """Discord can't turn a Components v2 message into an embed, so the board is posted again."""
-        message = await ui_v2.send(old_message.channel, embed, view=pager)
-        self.cursor.execute("UPDATE notification_schedule_boards SET message_id = ? WHERE id = ?",
-                            (message.id, board_id))
-        self.conn.commit()
-        with contextlib.suppress(discord.HTTPException):
-            await old_message.delete()
-            if old_message.pinned:
-                await message.pin()
 
     async def change_board(self, board_id: int, **settings) -> bool:
         """Saves settings of a board and shows them on its message. False when the same board exists already"""

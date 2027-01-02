@@ -158,23 +158,23 @@ class MenuLayout(discord.ui.LayoutView):
             await interaction.response.edit_message(**changes)
 
 
-class Buttons(discord.ui.View):
-    """The rows of buttons and dropdowns under an embed."""
+class Buttons(MenuLayout):
+    """A post with buttons or dropdowns inside it. The post itself is written as an embed and looks like one."""
 
     def __init__(self, *rows: discord.ui.ActionRow, timeout: float | None = None):
         super().__init__(timeout=timeout)
         self.set_rows(*rows)
 
     def set_rows(self, *rows: discord.ui.ActionRow):
+        self.rows = rows
         self.clear_items()
-        for number, each in enumerate(rows):
-            for item in list(each.children):
-                each.remove_item(item)
-                item.row = number
-                self.add_item(item)
+        for each in rows:  # the bot also finds clicks after a restart by these
+            self.add_item(each)
 
-    async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:
-        await report_failed_click(interaction, type(self).__name__, error)
+    def below(self, embed: discord.Embed) -> "Buttons":
+        """The embed's texts with the buttons under them, in one box."""
+        self.show(*embed_blocks(embed), *self.rows, color=embed.colour)
+        return self
 
 
 class GlobalAdminLayout(MenuLayout):
@@ -237,15 +237,15 @@ async def tell(interaction: discord.Interaction, content: str, **extra):
 
 
 async def send(target, post: MenuLayout | discord.Embed, **extra) -> discord.Message:
-    """Sends a message without pinging anyone it names. The bot's posts and DMs are embeds."""
+    """Sends a message without pinging anyone it names. Posts without buttons are embeds."""
     shown = {"embed": post} if isinstance(post, discord.Embed) else {"view": post}
     return await target.send(**shown, allowed_mentions=NO_PINGS, **extra)
 
 
-async def change(message: discord.Message, post: MenuLayout | discord.Embed, buttons: discord.ui.View | None = None):
+async def change(message: discord.Message, post: MenuLayout | discord.Embed):
     """Replaces a sent message. Discord can't turn a v2 message back into an embed."""
     if isinstance(post, discord.Embed):
-        await message.edit(content=None, embed=post, view=buttons)
+        await message.edit(content=None, embed=post, view=None)
     else:
         await message.edit(content=None, embed=None, view=post)
 

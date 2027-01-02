@@ -103,7 +103,7 @@ async def _post_upload_panel(sim, uploader="owner"):
     channel = sim.bot.get_channel(sim.channel.id)
     session = build_session("power_rankings", cog=sim.bot.get_cog("AttendanceOCR"), channel=channel,
                             uploader=sim.users[uploader], alliance_id=ALLIANCE_ID)
-    session.progress_message = await channel.send(embed=session.progress_embed(), view=_ProgressButtons(session))
+    session.progress_message = await channel.send(view=_ProgressButtons(session).below(session.progress_embed()))
     await sim.env.settle()
     return sim.current(session.progress_message), session
 

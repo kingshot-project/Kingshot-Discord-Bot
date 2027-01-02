@@ -195,7 +195,7 @@ def _sentence(instant, time_slot=SLOT, day=DAY):
 
 
 def _dms(bot):
-    return [item["embed"].description for item in bot.user.sent]
+    return [v2_text(item["view"]).splitlines()[1] for item in bot.user.sent]
 
 
 def _logged(bot):

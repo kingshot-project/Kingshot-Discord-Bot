@@ -457,7 +457,7 @@ async def _deliver(bot, svs, users, item: dict, person, opted: set[int]) -> None
         user = await bot.fetch_user(discord_id)
         guild = bot.get_guild(item["guild"])
         embed = dm_embed(item["day"], item["time"], item["instant"], getattr(guild, "name", None))
-        await user.send(embed=embed, view=ReminderButtons(False))
+        await ui_v2.send(user, ReminderButtons(False).below(embed))
     except discord.Forbidden:
         if _record(svs, item, CLOSED) and not _already_closed(svs, users, discord_id, item):
             await _log_closed(bot, nickname, item)
@@ -516,8 +516,17 @@ async def run_once(bot, *, now=None, svs=None, users=None) -> None:
 async def _toggle(interaction, stopped: bool) -> None:
     with closing(sqlite3.connect(SVS_PATH, timeout=30.0)) as conn:
         set_stopped(conn, interaction.user.id, stopped)
-    embeds = [embed.set_footer(text=STOPPED_FOOTER if stopped else ACTIVE_FOOTER) for embed in interaction.message.embeds]
-    await interaction.response.edit_message(embeds=embeds, view=ReminderButtons(stopped))
+    embed = _shown_embed(interaction.message).set_footer(text=STOPPED_FOOTER if stopped else ACTIVE_FOOTER)
+    await interaction.response.edit_message(embed=None, view=ReminderButtons(stopped).below(embed))
+
+
+def _shown_embed(message: discord.Message) -> discord.Embed:
+    """The reminder in a sent message. Older ones are still embeds."""
+    if message.embeds:
+        return message.embeds[0]
+    title, text, _ = (item.content for item in discord.ui.LayoutView.from_message(message).walk_children()
+                      if isinstance(item, discord.ui.TextDisplay))
+    return discord.Embed(title=title.removeprefix("### "), description=text, color=theme.emColor1)
 
 
 class ReminderButtons(ui_v2.Buttons):

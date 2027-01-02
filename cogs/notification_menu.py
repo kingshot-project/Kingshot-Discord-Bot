@@ -257,9 +257,10 @@ class PausedNotificationsNotice(ui_v2.Buttons):
             logger.error(f"Paused notifications: {e}")
             await ui_v2.tell(interaction, f"{theme.deniedIcon} Could not {what}: {e}")
             return
-        await interaction.response.edit_message(
-            content=f"{theme.verifiedIcon} {done} **{changed}** notification(s)." if changed
-            else f"{theme.infoIcon} Already resolved. Nothing matched.", embed=None, view=None)
+        self.clear_items()
+        self.add_item(ui_v2.text(f"{theme.verifiedIcon} {done} **{changed}** notification(s)." if changed
+                                 else f"{theme.infoIcon} Already resolved. Nothing matched."))
+        await interaction.response.edit_message(embed=None, view=self)
 
     async def _turn_on(self, interaction: discord.Interaction):
         await self._finish(interaction, "UPDATE bear_notifications SET is_enabled = 1, auto_disabled_at = NULL",

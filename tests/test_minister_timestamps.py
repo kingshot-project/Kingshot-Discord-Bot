@@ -135,7 +135,7 @@ def test_short_time_keeps_the_clock_and_the_rewrite_does_not_ping(posted, monkey
     message_id, kwargs = channel.edited[0]
     assert message_id == OLD_MESSAGE_ID
     _quiet(kwargs)
-    text = _slots(kwargs["embed"])
+    text = v2_text(kwargs["view"])
     assert _title(cog) == title and "<t:" not in title
     assert f"`00:00` <t:{_instant(day, '00:00')}:t> open" in text
     assert f"`06:15` <t:{_instant(day, '06:15')}:t> [TestAlli] {_ltr('Alice')}" in text
@@ -149,7 +149,7 @@ def test_relative_uses_the_same_instant(posted, monkeypatch):
     _pick(_menu(cog), cog, "R")
 
     unix = _instant(_prep_day(), "00:00")
-    text = _slots(channel.edited[0][1]["embed"])
+    text = v2_text(channel.edited[0][1]["view"])
     assert f"`00:00` <t:{unix}:R> open" in text and f"<t:{unix}:t>" not in text
     assert _style_row(cog) == (GUILD, mt.STYLE_KEY, "R")
 

@@ -3,9 +3,10 @@ import sqlite3
 import sys
 from contextlib import closing
 
+import discord
 import pytest
 
-from sim_harness import entries, labels, modal_fields, rows, setting_button, text, title
+from sim_harness import entries, labels, limit_problems, modal_fields, rows, setting_button, text, title
 
 pytestmark = pytest.mark.asyncio
 
@@ -123,6 +124,38 @@ async def test_minister_day_post_shows_blocks_and_buttons(sim):
     stored = sim.env.backend.get_message(sim.channel.id, post_cog.reference(sim.guild.id, "Research Day"))
     post = simcord.results.to_discord_message(sim.env, stored)
     assert all(f"`{time}` open" in text(post) for time in ("00:00", "06:00", "12:00", "23:30"))
+    box, = post.components
+    assert [type(part).__name__ for part in box.children[-2:]] == ["TextDisplay", "ActionRow"]
+
+
+async def test_minister_day_post_of_v2_gets_its_buttons_inside(sim):
+    old = await sim.bot.get_channel(sim.channel.id).send(embed=discord.Embed(title="Research Day"))
+    sim.bot.get_cog("MinisterPost").store_reference(sim.guild.id, "Research Day", old.id)
+    post = await _day_post(sim)
+    assert post.id == old.id and not post.embeds and labels(post) == ["Sign up", "My Slot"]
+
+
+async def test_reminder_dm_stops_and_resumes(sim):
+    from cogs import minister_reminders as reminders
+    dm = reminders.dm_embed("Research Day", "12:30", 1796214600, "North")
+    sent = await sim.bot.get_channel(sim.channel.id).send(view=reminders.ReminderButtons(False).below(dm))
+    before = text(sent)
+    stopped = _ok(await sim.click(sent, "Stop reminders"))
+    assert reminders.STOPPED_FOOTER in text(stopped) and labels(stopped) == [reminders.RESUME_LABEL]
+    assert text(_ok(await sim.click(stopped, reminders.RESUME_LABEL))) == before
+
+
+async def test_a_full_minister_day_with_long_names_fits(sim):
+    slots = [f"{hour:02d}:{minute}" for hour in range(24) for minute in ("00", "30")]
+    with closing(sqlite3.connect("db/users.sqlite")) as db, db:
+        db.executemany("INSERT INTO users (fid, nickname, furnace_lv, kid, alliance) VALUES (?, ?, 30, 1, '1')",
+                       [(30000 + n, "Name" * 8) for n in range(len(slots))])
+    with closing(sqlite3.connect("db/svs.sqlite")) as db, db:
+        db.executemany("INSERT INTO appointments (fid, appointment_type, time, alliance, guild_id) "
+                       "VALUES (?, 'Research Day', ?, '1', ?)",
+                       [(30000 + n, slot, sim.guild.id) for n, slot in enumerate(slots)])
+    post = await _day_post(sim)
+    assert text(post).count("NameName") >= len(slots) and not limit_problems(post)
     assert labels(post) == ["Sign up", "My Slot"]
     signup = await sim.click(post, "Sign up", user="member")
     assert not signup.problems() and "Player ID" in modal_fields(signup), signup.problems()

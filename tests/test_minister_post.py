@@ -258,7 +258,7 @@ def test_apply_and_my_slot_clicks_answer_privately(make_cog):
     asyncio.run(view.myslot_clicked(interaction))
     assert len(modals) == 1 and isinstance(modals[0], mp.SignupModal)
     assert len(sent) == 1 and sent[0].get("ephemeral")
-    assert mp.NOT_LINKED.format(button="Apply") in v2_text(sent[0]["embed"])
+    assert mp.NOT_LINKED.format(button="Apply") in v2_text(sent[0]["view"])
 
 
 def test_refresh_edits_stored_message(make_cog):
@@ -268,7 +268,7 @@ def test_refresh_edits_stored_message(make_cog):
     asyncio.run(cog.refresh_day_post(GUILD, "Research Day"))
     message_id, kwargs = channel.edited[0]
     assert message_id == OLD_MESSAGE_ID and kwargs["content"] is None
-    assert isinstance(kwargs["embed"], discord.Embed) and isinstance(kwargs["view"], mp.DayPostButtons)
+    assert kwargs["embed"] is None and isinstance(kwargs["view"], mp.DayPostButtons)
     assert not channel.sent
 
 

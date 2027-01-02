@@ -471,12 +471,12 @@ class NotificationSystem(commands.Cog):
                     "They stay paused until you choose."
                 ),
                 color=theme.emColor2)
-            buttons = PausedNotificationsNotice(self, ts_iso, guild_id)
+            notice = PausedNotificationsNotice(self, ts_iso, guild_id).below(embed)
             for (admin_id,) in admins:
                 try:
                     user = await self.bot.fetch_user(admin_id)
                     if user:
-                        await ui_v2.send(user, embed, view=buttons)
+                        await ui_v2.send(user, notice)
                 except Exception:
                     pass
         except Exception as e:

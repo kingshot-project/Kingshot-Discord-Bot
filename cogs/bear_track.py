@@ -1972,7 +1972,7 @@ class BearSession:
             color=theme.emColor1,
         )
         self.session_view = BearSessionView(self)
-        self.progress_msg = await ui_v2.send(channel, embed, view=self.session_view)
+        self.progress_msg = await ui_v2.send(channel, self.session_view.below(embed))
         self.restart_timer()
 
     def cluster(self, result: ImageResult) -> EventGroup:
@@ -2076,7 +2076,7 @@ class BearSession:
         if not self.progress_msg:
             return
         try:
-            await ui_v2.change(self.progress_msg, self.progress_embed(), self.session_view)
+            await ui_v2.change(self.progress_msg, self.session_view.below(self.progress_embed()))
         except Exception:
             pass
 
@@ -2169,8 +2169,8 @@ class BearSession:
         await self._release_all_engines()
         if self.progress_msg:
             try:
-                await ui_v2.change(self.progress_msg, discord.Embed(
-                    description=f"{theme.deniedIcon} Bear hunt collection cancelled.", color=theme.emColor2))
+                await ui_v2.change(self.progress_msg, ui_v2.embed_page(discord.Embed(
+                    description=f"{theme.deniedIcon} Bear hunt collection cancelled.", color=theme.emColor2)))
             except Exception:
                 pass
 
@@ -2196,9 +2196,9 @@ async def _ack_component(interaction: discord.Interaction) -> bool:
 async def _retire_stale_recovery(interaction: discord.Interaction) -> None:
     """Retire a recovery message whose session is gone so its button isn't left dead."""
     try:
-        await interaction.response.edit_message(view=None, embed=discord.Embed(
+        await interaction.response.edit_message(embed=None, view=ui_v2.embed_page(discord.Embed(
             description=f"{theme.hourglassIcon} This bear upload recovery has expired. Nothing to submit.",
-            color=theme.emColor2))
+            color=theme.emColor2)))
     except Exception:
         try:
             await interaction.response.defer()
@@ -2251,10 +2251,9 @@ class BearSessionView(ui_v2.Buttons):
     """Done/Cancel buttons; DynamicItem-based so they keep working after a restart."""
 
     def __init__(self, session: "BearSession"):
-        super().__init__(timeout=None)
+        super().__init__(ui_v2.row(BearSessionButton('done', session.channel_id, session.user_id),
+                                   BearSessionButton('cancel', session.channel_id, session.user_id)))
         self.session = session
-        self.add_item(BearSessionButton('done', session.channel_id, session.user_id))
-        self.add_item(BearSessionButton('cancel', session.channel_id, session.user_id))
 
 
 # ---------------------------------------------------------------------------
@@ -3011,7 +3010,7 @@ class BearTrack(commands.Cog):
             try:
                 session.session_view = BearSessionView(session)
                 session.progress_msg = await ui_v2.send(
-                    message.channel, session.progress_embed(), view=session.session_view)
+                    message.channel, session.session_view.below(session.progress_embed()))
             except Exception as e:
                 logger.warning(f"Bear hunt: could not post collecting message: {e}")
 
@@ -3125,10 +3124,10 @@ class BearTrack(commands.Cog):
         if not session.events:
             if session.progress_msg:
                 try:
-                    await ui_v2.change(session.progress_msg, discord.Embed(
+                    await ui_v2.change(session.progress_msg, ui_v2.embed_page(discord.Embed(
                         title=f"{theme.warnIcon} OCR could not read any screenshot",
                         description="No data was extracted. Please upload clearer screenshots.",
-                        color=theme.emColor2))
+                        color=theme.emColor2)))
                 except Exception:
                     pass
             return

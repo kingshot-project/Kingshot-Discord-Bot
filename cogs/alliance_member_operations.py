@@ -394,6 +394,13 @@ def parse_member_ids(ids: str) -> list[str]:
     return list(dict.fromkeys(ids_list))
 
 
+def ids_to_select(text: str) -> list[str]:
+    """IDs entered in Select IDs: every number, or the ID column of a pasted member list."""
+    if re.search(r"[^\W\d]", text):
+        return parse_member_ids(text)
+    return list(dict.fromkeys(re.findall(r"\d+", text)))
+
+
 class _MemberAddProgress:
     # Drops the target message after MAX_FAILS edits fail in a row so callers
     # can fall through to a DM once the ephemeral interaction's 15-min webhook
@@ -3858,55 +3865,6 @@ class ExportFormatSelectView(discord.ui.View):
             view=None
         )
 
-def _parse_member_ids(text: str) -> list:
-    """Extract IDs from raw user input. Supports CSV/TSV (with optional 'id'/'fid'
-    header), plus comma- or newline-separated lists. Returns numeric strings."""
-    if not text:
-        return []
-
-    ids = []
-    lines = [line.strip() for line in text.split('\n') if line.strip()]
-    if not lines:
-        return ids
-
-    if any(d in lines[0] for d in [',', '\t']):
-        delimiter = '\t' if '\t' in lines[0] else ','
-        try:
-            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-            rows = list(reader)
-            if rows:
-                headers = [h.strip().lower() for h in rows[0]]
-                id_col = next((i for i, h in enumerate(headers) if h in ('id', 'fid')), None)
-                if id_col is not None:
-                    for row in rows[1:]:
-                        if len(row) > id_col:
-                            fid = ''.join(c for c in row[id_col] if c.isdigit())
-                            if fid:
-                                ids.append(fid)
-                    return ids
-                if rows[0] and rows[0][0].strip().isdigit():
-                    for row in rows:
-                        if row and row[0].strip():
-                            fid = ''.join(c for c in row[0] if c.isdigit())
-                            if fid:
-                                ids.append(fid)
-                    return ids
-        except Exception:
-            pass
-
-    if '\n' in text:
-        for line in text.split('\n'):
-            fid = line.strip()
-            if fid:
-                ids.append(fid)
-    else:
-        for fid in text.split(','):
-            fid = fid.strip()
-            if fid:
-                ids.append(fid)
-    return ids
-
-
 class IDMultiSelectModal(discord.ui.Modal):
     """Bulk-add IDs into an existing MemberSelectView's pending selection.
 
@@ -3926,7 +3884,7 @@ class IDMultiSelectModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            requested = _parse_member_ids(self.children[0].value or "")
+            requested = ids_to_select(self.children[0].value or "")
 
             available = {fid for fid, _, _ in self.parent_view.members}
             added = []

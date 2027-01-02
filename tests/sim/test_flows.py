@@ -247,7 +247,7 @@ async def test_discord_links_of_several_members_are_removed_at_once(sim):
     hub = await sim.select(alliances, f"{theme.allianceIcon} Pick an alliance to manage…", "Test Alliance")
     members = (await sim.click(hub.screen[0], "Manage Members")).screen[0]
     form = await sim.click(members, "Select IDs")
-    await sim.submit_modal(form, {"Enter IDs (one per line, comma, or CSV/TSV)": "10001\n10002\n10003"})
+    await sim.submit_modal(form, {"Enter IDs (one per line, comma, or CSV/TSV)": "10001, 10002, 10003"})
 
     asked = await sim.click(sim.current(members), "Unlink (2)")
     assert not asked.problems(), asked.problems()
